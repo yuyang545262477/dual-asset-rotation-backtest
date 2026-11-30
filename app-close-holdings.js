@@ -309,14 +309,15 @@ function simulateRolling(capital, sample=accountRows, moves=accountMoves){
   const from=starts.get(m-12);
   if(from===undefined||from>=end||Array.from({length:12},(_,i)=>m-12+i).some(k=>!starts.has(k)))continue;
   const calibration=sample.slice(from,end), calibrationMoves=moves.slice(from,end);
-  const scores=Array.from({length:25},(_,i)=>simulateAccount(i/200,true,capital,calibration,calibrationMoves,true).value-1);
-  const floorScore=i=>Math.min(scores[i-1],scores[i],scores[i+1]);
-  let best=1;
-  for(let i=2;i<24;i++){
+  // One index is 0.10 percentage points; retain the ±0.50-point robustness check.
+  const scores=Array.from({length:121},(_,i)=>simulateAccount(i/1000,true,capital,calibration,calibrationMoves,true).value-1);
+  const floorScore=i=>Math.min(scores[i-5],scores[i],scores[i+5]);
+  let best=5;
+  for(let i=6;i<116;i++){
    if(floorScore(i)>floorScore(best)+1e-12)best=i;
   }
   if(chosen===null||floorScore(best)>floorScore(chosen)+.005+1e-12)chosen=best;
-  const month=rollingMonthName(m), threshold=chosen/200;
+  const month=rollingMonthName(m), threshold=chosen/1000;
   thresholds.set(month,threshold);
   if(evalStart===null)evalStart=end;
   schedule.push({month,threshold,from:calibration[0][0],to:calibration.at(-1)[0]});
