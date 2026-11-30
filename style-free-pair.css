@@ -99,12 +99,3 @@ header .brand,main.shell,footer.shell{width:calc(100% - 36px);max-width:1800px}.
 @media(pointer:coarse){
  .chart-stage #plan-results,.chart-stage #account-day-trade{pointer-events:auto}
 }
-
-/* Separate walk-forward view; leave the fixed-threshold chart unchanged. */
-.rolling-summary{display:flex;flex-wrap:wrap;gap:8px 22px;margin:10px 0}
-.rolling-summary span{display:flex;gap:8px;align-items:baseline}
-.rolling-summary strong{font-weight:600}
-.rolling-summary b{font-variant-numeric:tabular-nums}
-#rolling-readout{min-height:2.8em;margin:8px 0;color:var(--muted);font-variant-numeric:tabular-nums}
-.rolling-chart{width:100%;height:clamp(255px,42vh,470px);margin:0 0 18px;overflow:hidden;border:1px solid var(--line);border-radius:8px}
-#rolling table{min-width:570px}

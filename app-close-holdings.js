@@ -86,9 +86,9 @@ function simulate(t, full=false){
  }
  return {value, hold,tr,signals,block,n,log,frames,year,dd};
 }
-function rank(mode="ideal"){
- const account=mode!=="ideal", evaluate=account?t=>simulateAccount(t,true,capitalByMode[mode]):simulate;
- const changes=account?accountMoves.slice(1).flatMap(m=>m.spread.map(v=>v-1e-12)):D.slice(1).map(Math.abs);
+function rank(mode="ideal",sample=accountRows,moves=accountMoves){
+ const account=mode!=="ideal", evaluate=account?t=>simulateAccount(t,true,capitalByMode[mode],sample,moves,true):simulate;
+ const changes=account?moves.slice(1).flatMap(m=>m.spread.map(v=>v-1e-12)):D.slice(1).map(Math.abs);
  // Between signal boundaries, the ordered trades cannot change.
  const max=.12, cuts=[...new Set([...changes.filter(v=>v>0&&v<max),...Array.from({length:13},(_,i)=>i/100)])].sort((a,b)=>a-b);
  const winners=new Map();
@@ -283,54 +283,18 @@ function monthlyPerformance(frames,principal){
  }
  return months;
 }
-// Out-of-sample months share one account; calibration accounts are independent.
-function rollingMonthIndex(date){
- return Number(date.slice(0,4))*12+Number(date.slice(5,7))-1;
-}
-function rollingMonthName(index){
- return Math.floor(index/12)+"-"+String(index%12+1).padStart(2,"0");
-}
-function simulateRolling(capital, sample=accountRows, moves=accountMoves){
- if(!sample.length)return null;
- const first=rollingMonthIndex(sample[0][0]);
- const last=rollingMonthIndex(sample.at(-1)[0]);
- // Conservatively exclude a partial first month, including listing mid-month.
- const fullFirst=first+(Number(sample[0][0].slice(8))>7?1:0);
- const starts=new Map();
- sample.forEach(([date],i)=>{
-  const key=rollingMonthIndex(date);
-  if(!starts.has(key))starts.set(key,i);
- });
- const schedule=[];
- const thresholds=new Map();
- let chosen=null, evalStart=null;
- for(const [m,end] of starts){
-  if(m<fullFirst+12||m>last)continue;
-  // Keep the 12-month warm-up, then train from the first shared trading day.
-  const from=0;
-  if(from===undefined||from>=end||Array.from({length:12},(_,i)=>m-12+i).some(k=>!starts.has(k)))continue;
-  const calibration=sample.slice(from,end), calibrationMoves=moves.slice(from,end);
-  // One index is 0.10 percentage points; retain the ±0.50-point robustness check.
-  const scores=Array.from({length:121},(_,i)=>simulateAccount(i/1000,true,capital,calibration,calibrationMoves,true).value-1);
-  const floorScore=i=>Math.min(scores[i-5],scores[i],scores[i+5]);
-  let best=5;
-  for(let i=6;i<116;i++){
-   if(floorScore(i)>floorScore(best)+1e-12)best=i;
-  }
-  if(chosen===null||floorScore(best)>floorScore(chosen)+.005+1e-12)chosen=best;
-  const month=rollingMonthName(m), threshold=chosen/1000;
-  thresholds.set(month,threshold);
-  if(evalStart===null)evalStart=end;
-  schedule.push({month,threshold,from:calibration[0][0],to:calibration.at(-1)[0]});
+// The original ranking is replayed at month boundaries for display only.
+function* originalThresholdMonths(mode,sample,moves){
+ for(let from=0,end;from<sample.length;from=end){
+  const month=sample[from][0].slice(0,7);
+  for(end=from+1;end<sample.length&&sample[end][0].slice(0,7)===month;end++);
+  const threshold=from?rank(mode,sample.slice(0,from),moves.slice(0,from))[0].threshold:null;
+  const cutoff=from?sample[from-1][0]:null;
+  yield sample.slice(from,end).map(([time])=>({time,threshold,cutoff}));
  }
- if(evalStart===null)return null;
- const framesInput=sample.slice(evalStart);
- // A missing month would otherwise silently suppress trades, so do not bridge gaps.
- if(framesInput.some(([date])=>!thresholds.has(date.slice(0,7))))return null;
- const result=simulateAccount(date=>thresholds.get(date.slice(0,7)),true,capital,framesInput,moves.slice(evalStart));
- const performance=new Map(monthlyPerformance(result.frames,capital).map(m=>[m.month,m]));
- const monthByName=new Map(schedule.map(m=>[m.month,m]));
- return {result,schedule:schedule.map(m=>({...m,...performance.get(m.month)})),monthByName};
+}
+function originalThresholdTimeline(mode,sample=accountRows,moves=accountMoves){
+ return [...originalThresholdMonths(mode,sample,moves)].flat();
 }
 if(typeof document!=="undefined"){
  const $=id=>document.getElementById(id), set=(id,v)=>{$(id).textContent=v;};
@@ -502,6 +466,14 @@ if(typeof document!=="undefined"){
   }).join("");
  }
  function showData(time){
+  if(view==="threshold"){
+   $("daily-readout").hidden=true;
+   $("account-readout").hidden=true;
+   if(!originalThresholdPoints.length)return;
+   const p=originalThresholdPoints[index.get(time)??defaultReadoutIndex()];
+   set("readout",p.time+(p.threshold===null?" · 尚无上月数据":" · 原版阈值 "+p.threshold+"% · 数据截至 "+p.cutoff));
+   return;
+  }
   if(view==="net"){
    const i=index.get(time)??defaultReadoutIndex(), f=current.frames[i], move=mode!=="ideal"?accountMoves[i]:dailyMoves[i];
    set("strategy-return"," "+pct(f.value-1));
@@ -601,10 +573,37 @@ if(typeof document!=="undefined"){
   setNetSummary();
   showData(cursorIndex===null?undefined:rows[cursorIndex][0]);
  }
+ const originalThresholdCache=new Map();
+ let originalThresholdPoints=[],thresholdRequest=0,updatingPair=false;
+ function loadOriginalThreshold(){
+  originalThresholdPoints=[];
+  mainSeries.setData(rows.map(([time])=>({time})));
+  $("daily-readout").hidden=true;
+  $("account-readout").hidden=true;
+  set("readout","计算原版阈值…");
+  const key=market.codes.join("/")+"|"+mode, modeAtStart=mode, sample=accountRows, moves=accountMoves, request=++thresholdRequest;
+  setTimeout(async()=>{
+   if(view!=="threshold"||request!==thresholdRequest)return;
+   try{
+    if(!originalThresholdCache.has(key)){
+     const points=[], months=originalThresholdMonths(modeAtStart,sample,moves);
+     for(const month of months){
+      points.push(...month);
+      await new Promise(resolve=>setTimeout(resolve,0));
+      if(view!=="threshold"||request!==thresholdRequest)return;
+     }
+     originalThresholdCache.set(key,points);
+    }
+    originalThresholdPoints=originalThresholdCache.get(key);
+    mainSeries.setData(originalThresholdPoints.map(p=>p.threshold===null?{time:p.time}:{time:p.time,value:Number(p.threshold)}));
+    showData(cursorIndex===null?undefined:rows[cursorIndex][0]);
+   }catch(error){console.error(error);set("readout","暂时无法计算原版阈值。");}
+  },0);
+ }
  const candleColors=()=>({upColor:palette.up,downColor:palette.down,wickUpColor:palette.up,wickDownColor:palette.down,borderVisible:false});
  function setView(next){
   cancelPan();crosshairY=null;
-  view=next;cursorIndex=null;keyboardCursor=false;
+  thresholdRequest++;view=next;cursorIndex=null;keyboardCursor=false;
   if(!chart){set("readout","图表组件无法加载，收益和换仓记录仍可查看。");return;}
   netTradeMarkers?.detach();gapTradeMarkers?.detach();
   netTradeMarkers=gapTradeMarkers=null;
@@ -616,6 +615,7 @@ if(typeof document!=="undefined"){
   }
   $("asset-legend").hidden=view!=="net";
   gapToggle.hidden=view!=="net";
+  $("threshold-current").hidden=view==="threshold";
   if(view==="net"){
    mainSeries=chart.addSeries(TV.LineSeries,{color:palette.net,lineWidth:2,visible:!gapVisible,priceFormat:{type:"price",precision:3,minMove:.001}});
    holdSeries=chart.addSeries(TV.LineSeries,{color:palette.hold,lineWidth:2,visible:!gapVisible,lineStyle:TV.LineStyle.Dashed,priceLineVisible:false,priceFormat:{type:"price",precision:3,minMove:.001}});
@@ -643,6 +643,12 @@ if(typeof document!=="undefined"){
     asset.series.setData(asset.candles);
    }
    updateNet();
+  }else if(view==="threshold"){
+   mainSeries=chart.addSeries(TV.LineSeries,{color:palette.net,lineWidth:2,lineType:TV.LineType.WithSteps,priceLineVisible:false,
+    priceFormat:{type:"custom",minMove:.01,formatter:v=>v.toFixed(2)+"%"}});
+   host.setAttribute("aria-label","原版阈值曲线");
+   set("graph-summary","每月按上月底前的全部数据选「样本最高」，当月沿用。此线只显示阈值。");
+   loadOriginalThreshold();
   }else{
    const colors=candleColors();
    const d=tick[view==="a"?0:1]===1?3:2;
@@ -651,8 +657,8 @@ if(typeof document!=="undefined"){
    set("graph-summary","日 K 线 · 场内成交价（不复权）· 红涨绿跌");
    showData();
   }
-  if(view!=="net")host.setAttribute("aria-label",market.names[view==="a"?0:1]+" 日 K 线");
-  document.querySelectorAll("[data-view]").forEach(e=>e.setAttribute("aria-pressed",e.dataset.view===view&&!gapVisible));
+  if(view==="a"||view==="b")host.setAttribute("aria-label",market.names[view==="a"?0:1]+" 日 K 线");
+  document.querySelectorAll("[data-view]").forEach(e=>e.setAttribute("aria-pressed",e.dataset.view===view&&(view!=="net"||!gapVisible)));
   syncNetAxes();
   setRange();
  }
@@ -688,7 +694,8 @@ if(typeof document!=="undefined"){
   }
   const date=rows[cursorIndex][0], f=current.frames[cursorIndex];
   const comparing=view==="net"&&gapVisible;
-  const value=view==="net"?(comparing?relativeHold(f):f.value):byDate[view].get(date)?.close;
+  const threshold=originalThresholdPoints[cursorIndex]?.threshold;
+  const value=view==="net"?(comparing?relativeHold(f):f.value):view==="threshold"?(threshold==null?NaN:Number(threshold)):byDate[view].get(date)?.close;
   const series=comparing?gapSeries:mainSeries;
   const cursorPrice=Number.isFinite(fixedY)?series.coordinateToPrice(fixedY):value;
   if(Number.isFinite(cursorPrice)){
@@ -776,65 +783,6 @@ if(typeof document!=="undefined"){
  });
  document.addEventListener("fullscreenchange",syncFull);
  document.addEventListener("keydown",e=>{if(e.key==="Escape"&&terminal.classList.contains("full-fallback"))closeFallback();});
- const rollingCache=new Map();
- let rollingChart,rollingSeries,rollingPointByDate=new Map(),rollingLoad=0;
- function refreshRolling(){
-  const panel=$("rolling"), context=market.codes.join("/")+" · "+capitalByMode[mode]/10000+" 万元模拟";
-  const key=market.codes.join("|")+":"+mode+":"+accountRows.at(-1)?.[0];
-  const sample=accountRows,moves=accountMoves,capital=capitalByMode[mode],token=++rollingLoad;
-  set("rolling-context",context);
-  set("rolling-status","计算中…");
-  $("rolling-output").hidden=true;
-  setTimeout(()=>{
-   if(token!==rollingLoad||panel.hidden)return;
-   try{
-    if(!rollingCache.has(key))rollingCache.set(key,simulateRolling(capital,sample,moves));
-    const data=rollingCache.get(key);
-    if(!data){
-     set("rolling-status","共同历史不足 12 个完整月，暂无可回测月份。");
-     return;
-    }
-    const {result,schedule,monthByName}=data;
-    const dateFrom=result.frames[0].date,dateTo=result.frames.at(-1).date;
-    set("rolling-status",dateFrom+" 至 "+dateTo+" · "+schedule.length+" 个月（含截至日期所在月）");
-    set("rolling-strategy",pct(result.value-1)+" ("+money(result.nav-capital)+")");
-    set("rolling-hold",pct(result.hold-1)+" ("+money(result.benchNav-capital)+")");
-    const renderRow=m=>"<tr><th scope=\"row\">"+m.month+"</th><td>"+(m.threshold*100).toFixed(2)+"%</td><td>"+pct(m.strategy)+"</td><td>"+pct(m.hold)+"</td><td>"+m.from+" 至 "+m.to+"</td></tr>";
-    $("rolling-months").innerHTML=schedule.slice().reverse().map(renderRow).join("");
-    $("rolling-output").hidden=false;
-    rollingPointByDate=new Map(result.frames.map(f=>[f.date,{f,threshold:monthByName.get(f.date.slice(0,7)).threshold}]));
-    const showPoint=date=>{
-     const p=rollingPointByDate.get(date);
-     if(p)set("rolling-readout",date+" · 当月阈值 "+(p.threshold*100).toFixed(2)+"% · 轮动 "+pct(p.f.value-1)+" · 持有 "+pct(p.f.hold-1));
-    };
-    showPoint(dateTo);
-    if(TV){
-     if(!rollingChart){
-      const host=$("rolling-chart");
-      rollingChart=TV.createChart(host,{
-       autoSize:true,layout:{background:{type:TV.ColorType.Solid,color:palette.background},textColor:palette.text,attributionLogo:false},
-       grid:{vertLines:{color:palette.grid},horzLines:{color:palette.grid}},crosshair:{mode:TV.CrosshairMode.Normal},
-       rightPriceScale:{borderColor:palette.border},timeScale:{borderColor:palette.border,timeVisible:false},
-       localization:{locale:"zh-CN",dateFormat:"yyyy-MM-dd"}
-      });
-      const opts={lineWidth:2,priceLineVisible:false,priceFormat:{type:"custom",minMove:.01,formatter:v=>fmt(v)+"%"}};
-      rollingSeries=[rollingChart.addSeries(TV.LineSeries,{...opts,color:palette.net}),rollingChart.addSeries(TV.LineSeries,{...opts,color:palette.hold,lineStyle:TV.LineStyle.Dashed})];
-      rollingChart.subscribeCrosshairMove(({time})=>{
-       if(typeof time==="string")showPoint(time);
-       else if(time&&typeof time==="object")showPoint(time.year+"-"+String(time.month).padStart(2,"0")+"-"+String(time.day).padStart(2,"0"));
-      });
-      theme.watch(p=>{theme.apply(rollingChart,TV,p);rollingSeries[0].applyOptions({color:p.net});rollingSeries[1].applyOptions({color:p.hold});});
-     }
-     rollingSeries.forEach((line,i)=>line.setData(result.frames.map(f=>({time:f.date,value:100*((i?f.hold:f.value)-1)}))));
-     rollingChart.timeScale().fitContent();
-    }
-   }catch(error){
-    console.error(error);
-    $("rolling-output").hidden=true;
-    set("rolling-status","暂时无法计算逐月滚动。");
-   }
-  },0);
- }
  const detailTabs=[...document.querySelectorAll(".backtest-tabs [role=tab]")];
  function activateDetailTab(index,focus=false){
   detailTabs.forEach((tab,i)=>{
@@ -843,7 +791,6 @@ if(typeof document!=="undefined"){
    tab.tabIndex=active?0:-1;
    $(tab.getAttribute("aria-controls")).hidden=!active;
    if(active&&focus)tab.focus({preventScroll:true});
-   if(active&&tab.id==="tab-rolling")refreshRolling();
   });
  }
  detailTabs.forEach((tab,i)=>{
@@ -859,7 +806,7 @@ if(typeof document!=="undefined"){
   const next=e.dataset.view;
   if(next==="net"&&view==="net"&&gapVisible){toggleGap(false);return;}
   setView(next);
-  stockLabel.textContent=next==="net"?"个股 K 线":"个股 K 线 · "+market.codes[next==="a"?0:1];
+  stockLabel.textContent=next==="a"||next==="b"?"个股 K 线 · "+market.codes[next==="a"?0:1]:"个股 K 线";
   stockViews.open=false;
   if(next!=="net")host.focus({preventScroll:true});
  }));
@@ -927,7 +874,7 @@ if(typeof document!=="undefined"){
   set("gap-label",account?"可成交价差":"价差");
   $("gap-label").title=account?"卖 A 买 B、卖 B 买 A 两种方向中，按买一和卖一算出的较大价差。":"A 的日收益率减去 B 的日收益率";
   update(threshold??Number(best));
-  if(!$("rolling").hidden)refreshRolling();
+  if(view==="threshold"&&!updatingPair)loadOriginalThreshold();
  }
  document.querySelectorAll("[data-mode]").forEach(el=>el.addEventListener("click",()=>setMode(el.dataset.mode)));
  document.querySelectorAll("[data-recompute]").forEach(button=>{
@@ -987,8 +934,9 @@ if(typeof document!=="undefined"){
   set("tick-text","A 每档 "+tickText(0)+"，B 每档 "+tickText(1)+"。");
   $("etf-sources").hidden=!market.codes.some(c=>c==="588170"||c==="515880");
   $("original-sources").hidden=!market.codes.some(c=>c==="159509"||c==="600900");
-  setMode(mode);
-  setView("net");
+  updatingPair=true;
+  try{setMode(mode);}finally{updatingPair=false;}
+  setView(view==="threshold"?"threshold":"net");
  }
  choiceA.addEventListener("change",changePair);
  choiceB.addEventListener("change",changePair);
@@ -996,7 +944,7 @@ if(typeof document!=="undefined"){
  theme.watch(p=>{
   palette=p;
   if(chart)theme.apply(chart,TV,p);
-  if(view==="net")mainSeries?.applyOptions({color:p.net});
+  if(view==="net"||view==="threshold")mainSeries?.applyOptions({color:p.net});
   else mainSeries?.applyOptions(candleColors());
   holdSeries?.applyOptions({color:p.hold});
   gapSeries?.applyOptions({color:p.gap});
@@ -1010,4 +958,4 @@ if(typeof document!=="undefined"){
   renderTradeMarkers();
  });
 }
-if(typeof module!=="undefined")module.exports={accountAllocation,planAccountSwap,tradeFee,affordable,simulate,simulateAccount,rank,rows,dailyMoves,accountMoves,compound,compactMoney,relativeHold,selectMarket,get marketState(){return {rows,accountMoves};}};
+if(typeof module!=="undefined")module.exports={originalThresholdTimeline,accountAllocation,planAccountSwap,tradeFee,affordable,simulate,simulateAccount,rank,rows,dailyMoves,accountMoves,compound,compactMoney,relativeHold,selectMarket,get marketState(){return {rows,accountMoves};}};
