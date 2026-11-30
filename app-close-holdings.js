@@ -218,11 +218,12 @@ function nextTradePlans(frame,priceTicks,kinds,threshold,codes,nextDate,buyerMov
  });
 }
 
-function simulateAccount(threshold, trade=true, capital=capitalByMode.account){
+function simulateAccount(threshold, trade=true, capital=capitalByMode.account, sample=accountRows, moves=accountMoves, summaryOnly=false){
  const startCapital=capital*1000,kinds=seriesAssets.map(asset=>asset.kind);
  let cash=startCapital,totalFees=0,benchCash,peak=1,dd=0,signals=0,tr=0,prevYearV=1,prevYearH=1,units=null,anchor=null;
+ let value=1,hold=1,nav=0,benchNav=0;
  const q=[0,0],benchQ=[0,0],block=[0,0],log=[],frames=[],year=[];
- for(const [i,[date,a,b]] of accountRows.entries()){
+ for(const [i,[date,a,b]] of sample.entries()){
   const p=[a,b],bid=p.map((v,j)=>v-tick[j]),ask=p.map((v,j)=>v+tick[j]);
   if(!i){
    for(let j=0;j<2;j++){q[j]=affordable(startCapital/2,ask[j],kinds[j]);const amt=q[j]*ask[j],f=tradeFee(amt,kinds[j],"buy");cash-=amt+f;totalFees+=f;benchQ[j]=q[j];}
@@ -237,7 +238,7 @@ function simulateAccount(threshold, trade=true, capital=capitalByMode.account){
   anchor=allocation.anchor;
   if(allocation.portions)units=allocation.portions;
   if(i){
-   const m=accountMoves[i],x=m.spread[0]>threshold+1e-12?0:m.spread[1]>threshold+1e-12?1:-1;
+   const m=moves[i], t=typeof threshold==="function"?threshold(date):threshold, x=m.spread[0]>t+1e-12?0:m.spread[1]>t+1e-12?1:-1;
    if(trade&&x>=0){
     signals++;
     const y=1-x,e={date,dv:m.spread[x],x,n:units?.join(":")??"—"};
@@ -254,19 +255,20 @@ function simulateAccount(threshold, trade=true, capital=capitalByMode.account){
      if(allocation.portions)units=allocation.portions;
      Object.assign(e,{sold:plan.sold,bought:plan.bought,sellPrice:bid[x]/1000,buyPrice:ask[y]/1000,cashUsed:plan.cashUsed/1000,sellAmount:plan.sold*bid[x]/1000,buyAmount:plan.bought*ask[y]/1000,tradeFee:(plan.sellFee+plan.buyFee)/1000,cashChange,n:units.join(":")});
     }
-    log.push(e);
+    if(!summaryOnly)log.push(e);
    }
   }
-  const nav=cash+q[0]*a+q[1]*b,benchNav=benchCash+benchQ[0]*a+benchQ[1]*b,value=nav/startCapital,hold=benchNav/startCapital;
+  nav=cash+q[0]*a+q[1]*b;benchNav=benchCash+benchQ[0]*a+benchQ[1]*b;
+  value=nav/startCapital;hold=benchNav/startCapital;
+  if(summaryOnly)continue;
   frames.push({date,value,hold,n:units?.join(":")??"—",nav:nav/1000,benchNav:benchNav/1000,cash:cash/1000,closingPositions:p.map((price,j)=>({quantity:q[j],price:price/1000,marketValue:q[j]*price/1000})),fees:totalFees/1000,capacity:allocation.capacity,anchor,portionStatus:allocation.reason});
   peak=Math.max(peak,value);dd=Math.min(dd,value/peak-1);
   const yr=date.slice(0,4);
-  if(i===accountRows.length-1||accountRows[i+1][0].slice(0,4)!==yr){
+  if(i===sample.length-1||sample[i+1][0].slice(0,4)!==yr){
    year.push([yr,value/prevYearV-1,hold/prevYearH-1]);prevYearV=value;prevYearH=hold;
   }
  }
- const {value,hold,nav,benchNav}=frames.at(-1);
- return {value,hold,nav,benchNav,tr,signals,block,n:units,log,frames,year,dd,fees:totalFees/1000};
+ return {value,hold,nav:nav/1000,benchNav:benchNav/1000,tr,signals,block,n:units,log,frames,year,dd,fees:totalFees/1000};
 }
 // Each month starts from the preceding month's ending value, or the initial principal.
 function monthlyPerformance(frames,principal){
@@ -280,6 +282,53 @@ function monthlyPerformance(frames,principal){
   prevV=value;prevH=hold;
  }
  return months;
+}
+// Out-of-sample months share one account; calibration accounts are independent.
+function rollingMonthIndex(date){
+ return Number(date.slice(0,4))*12+Number(date.slice(5,7))-1;
+}
+function rollingMonthName(index){
+ return Math.floor(index/12)+"-"+String(index%12+1).padStart(2,"0");
+}
+function simulateRolling(capital, sample=accountRows, moves=accountMoves){
+ if(!sample.length)return null;
+ const first=rollingMonthIndex(sample[0][0]);
+ const last=rollingMonthIndex(sample.at(-1)[0]);
+ // Conservatively exclude a partial first month, including listing mid-month.
+ const fullFirst=first+(Number(sample[0][0].slice(8))>7?1:0);
+ const starts=new Map();
+ sample.forEach(([date],i)=>{
+  const key=rollingMonthIndex(date);
+  if(!starts.has(key))starts.set(key,i);
+ });
+ const schedule=[];
+ const thresholds=new Map();
+ let chosen=null, evalStart=null;
+ for(const [m,end] of starts){
+  if(m<fullFirst+12||m>last)continue;
+  const from=starts.get(m-12);
+  if(from===undefined||from>=end||Array.from({length:12},(_,i)=>m-12+i).some(k=>!starts.has(k)))continue;
+  const calibration=sample.slice(from,end), calibrationMoves=moves.slice(from,end);
+  const scores=Array.from({length:25},(_,i)=>simulateAccount(i/200,true,capital,calibration,calibrationMoves,true).value-1);
+  const floorScore=i=>Math.min(scores[i-1],scores[i],scores[i+1]);
+  let best=1;
+  for(let i=2;i<24;i++){
+   if(floorScore(i)>floorScore(best)+1e-12)best=i;
+  }
+  if(chosen===null||floorScore(best)>floorScore(chosen)+.005+1e-12)chosen=best;
+  const month=rollingMonthName(m), threshold=chosen/200;
+  thresholds.set(month,threshold);
+  if(evalStart===null)evalStart=end;
+  schedule.push({month,threshold,from:calibration[0][0],to:calibration.at(-1)[0]});
+ }
+ if(evalStart===null)return null;
+ const framesInput=sample.slice(evalStart);
+ // A missing month would otherwise silently suppress trades, so do not bridge gaps.
+ if(framesInput.some(([date])=>!thresholds.has(date.slice(0,7))))return null;
+ const result=simulateAccount(date=>thresholds.get(date.slice(0,7)),true,capital,framesInput,moves.slice(evalStart));
+ const performance=new Map(monthlyPerformance(result.frames,capital).map(m=>[m.month,m]));
+ const monthByName=new Map(schedule.map(m=>[m.month,m]));
+ return {result,schedule:schedule.map(m=>({...m,...performance.get(m.month)})),monthByName};
 }
 if(typeof document!=="undefined"){
  const $=id=>document.getElementById(id), set=(id,v)=>{$(id).textContent=v;};
@@ -725,6 +774,65 @@ if(typeof document!=="undefined"){
  });
  document.addEventListener("fullscreenchange",syncFull);
  document.addEventListener("keydown",e=>{if(e.key==="Escape"&&terminal.classList.contains("full-fallback"))closeFallback();});
+ const rollingCache=new Map();
+ let rollingChart,rollingSeries,rollingPointByDate=new Map(),rollingLoad=0;
+ function refreshRolling(){
+  const panel=$("rolling"), context=market.codes.join("/")+" · "+capitalByMode[mode]/10000+" 万元模拟";
+  const key=market.codes.join("|")+":"+mode+":"+accountRows.at(-1)?.[0];
+  const sample=accountRows,moves=accountMoves,capital=capitalByMode[mode],token=++rollingLoad;
+  set("rolling-context",context);
+  set("rolling-status","计算中…");
+  $("rolling-output").hidden=true;
+  setTimeout(()=>{
+   if(token!==rollingLoad||panel.hidden)return;
+   try{
+    if(!rollingCache.has(key))rollingCache.set(key,simulateRolling(capital,sample,moves));
+    const data=rollingCache.get(key);
+    if(!data){
+     set("rolling-status","共同历史不足 12 个完整月，暂无可回测月份。");
+     return;
+    }
+    const {result,schedule,monthByName}=data;
+    const dateFrom=result.frames[0].date,dateTo=result.frames.at(-1).date;
+    set("rolling-status",dateFrom+" 至 "+dateTo+" · "+schedule.length+" 个月（含截至日期所在月）");
+    set("rolling-strategy",pct(result.value-1)+" ("+money(result.nav-capital)+")");
+    set("rolling-hold",pct(result.hold-1)+" ("+money(result.benchNav-capital)+")");
+    const renderRow=m=>"<tr><th scope=\"row\">"+m.month+"</th><td>"+(m.threshold*100).toFixed(2)+"%</td><td>"+pct(m.strategy)+"</td><td>"+pct(m.hold)+"</td><td>"+m.from+" 至 "+m.to+"</td></tr>";
+    $("rolling-months").innerHTML=schedule.slice().reverse().map(renderRow).join("");
+    $("rolling-output").hidden=false;
+    rollingPointByDate=new Map(result.frames.map(f=>[f.date,{f,threshold:monthByName.get(f.date.slice(0,7)).threshold}]));
+    const showPoint=date=>{
+     const p=rollingPointByDate.get(date);
+     if(p)set("rolling-readout",date+" · 当月阈值 "+(p.threshold*100).toFixed(2)+"% · 轮动 "+pct(p.f.value-1)+" · 持有 "+pct(p.f.hold-1));
+    };
+    showPoint(dateTo);
+    if(TV){
+     if(!rollingChart){
+      const host=$("rolling-chart");
+      rollingChart=TV.createChart(host,{
+       autoSize:true,layout:{background:{type:TV.ColorType.Solid,color:palette.background},textColor:palette.text,attributionLogo:false},
+       grid:{vertLines:{color:palette.grid},horzLines:{color:palette.grid}},crosshair:{mode:TV.CrosshairMode.Normal},
+       rightPriceScale:{borderColor:palette.border},timeScale:{borderColor:palette.border,timeVisible:false},
+       localization:{locale:"zh-CN",dateFormat:"yyyy-MM-dd"}
+      });
+      const opts={lineWidth:2,priceLineVisible:false,priceFormat:{type:"custom",minMove:.01,formatter:v=>fmt(v)+"%"}};
+      rollingSeries=[rollingChart.addSeries(TV.LineSeries,{...opts,color:palette.net}),rollingChart.addSeries(TV.LineSeries,{...opts,color:palette.hold,lineStyle:TV.LineStyle.Dashed})];
+      rollingChart.subscribeCrosshairMove(({time})=>{
+       if(typeof time==="string")showPoint(time);
+       else if(time&&typeof time==="object")showPoint(time.year+"-"+String(time.month).padStart(2,"0")+"-"+String(time.day).padStart(2,"0"));
+      });
+      theme.watch(p=>{theme.apply(rollingChart,TV,p);rollingSeries[0].applyOptions({color:p.net});rollingSeries[1].applyOptions({color:p.hold});});
+     }
+     rollingSeries.forEach((line,i)=>line.setData(result.frames.map(f=>({time:f.date,value:100*((i?f.hold:f.value)-1)}))));
+     rollingChart.timeScale().fitContent();
+    }
+   }catch(error){
+    console.error(error);
+    $("rolling-output").hidden=true;
+    set("rolling-status","暂时无法计算逐月滚动。");
+   }
+  },0);
+ }
  const detailTabs=[...document.querySelectorAll(".backtest-tabs [role=tab]")];
  function activateDetailTab(index,focus=false){
   detailTabs.forEach((tab,i)=>{
@@ -733,6 +841,7 @@ if(typeof document!=="undefined"){
    tab.tabIndex=active?0:-1;
    $(tab.getAttribute("aria-controls")).hidden=!active;
    if(active&&focus)tab.focus({preventScroll:true});
+   if(active&&tab.id==="tab-rolling")refreshRolling();
   });
  }
  detailTabs.forEach((tab,i)=>{
@@ -816,6 +925,7 @@ if(typeof document!=="undefined"){
   set("gap-label",account?"可成交价差":"价差");
   $("gap-label").title=account?"卖 A 买 B、卖 B 买 A 两种方向中，按买一和卖一算出的较大价差。":"A 的日收益率减去 B 的日收益率";
   update(threshold??Number(best));
+  if(!$("rolling").hidden)refreshRolling();
  }
  document.querySelectorAll("[data-mode]").forEach(el=>el.addEventListener("click",()=>setMode(el.dataset.mode)));
  document.querySelectorAll("[data-recompute]").forEach(button=>{
