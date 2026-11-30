@@ -2,9 +2,9 @@
 const labels=["总资产","证券市值","可用资金","可取资金","持仓盈亏","当日盈亏"];
 const money=n=>new Intl.NumberFormat("zh-CN",{style:"currency",currency:"CNY"}).format(n);
 const decimal=(n,d)=>n.toLocaleString("zh-CN",{minimumFractionDigits:d,maximumFractionDigits:d});
-function collectSnapshots(snapshot,history=[]){
+function collectSnapshots(snapshot,history=[],valuations=[]){
  const byDate=new Map();
- for(const day of [...history,snapshot]){
+ for(const day of [...valuations,...history,snapshot]){
   if(day&&/^\d{4}-\d{2}-\d{2}$/.test(day.date)&&Number.isFinite(day.totals?.[0]))byDate.set(day.date,day);
  }
  return [...byDate.values()].sort((a,b)=>a.date.localeCompare(b.date));
@@ -29,15 +29,16 @@ function renderChart(days){
  theme.watch(p=>{theme.apply(chart,TV,p);curve.applyOptions({color:p.net});});
  if(days.length===1)chart.timeScale().setVisibleLogicalRange({from:-5,to:5});
  else chart.timeScale().fitContent();
- const positionText=(p,label)=>p?label+"｜"+p.name+"："+decimal(p.quantity,0)+(p.code==="600900"?" 股":" 份")+" · 快照价 ¥"+decimal(p.price,p.code==="600900"?2:3)+" · 市值 "+money(p.value):label+"｜暂无持仓快照";
+ const positionText=(p,label,computed)=>p?label+"｜"+p.name+"："+decimal(p.quantity,0)+(p.code==="600900"?" 股":" 份")+(computed?" · 收盘价 ¥":" · 快照价 ¥")+decimal(p.price,p.code==="600900"?2:3)+" · 市值 "+money(p.value):label+"｜暂无持仓快照";
  const byDate=new Map(days.map((day,i)=>[day.date,i]));
  let selected=days.length-1;
  function show(i){
   selected=i;
   const day=days[i], [a,b]=day.positions??[];
-  by("live-chart-date").textContent=day.date+" · 总资产 "+money(day.totals[0]);
-  by("live-chart-a").textContent=positionText(a,"A");
-  by("live-chart-b").textContent=positionText(b,"B");
+  const computed=day.source==="trade_close";
+  by("live-chart-date").textContent=day.date+" · 总资产 "+money(day.totals[0])+(computed?" · 按成交及收盘价推算":"");
+  by("live-chart-a").textContent=positionText(a,"A",computed);
+  by("live-chart-b").textContent=positionText(b,"B",computed);
   by("live-chart-cash").textContent=Number.isFinite(day.totals[2])?"现金："+money(day.totals[2]):"现金：暂无记录";
  }
  const keyOf=t=>typeof t==="string"?t:t&&[t.year,String(t.month).padStart(2,"0"),String(t.day).padStart(2,"0")].join("-");
@@ -72,7 +73,7 @@ function renderChart(days){
   if(e.key==="Escape"&&panel.classList.contains("full-fallback")){panel.classList.remove("full-fallback");syncFull();}
  });
 }
-function render({snapshot,trades,dailySnapshots}){
+function render({snapshot,trades,dailySnapshots,closeValuations}){
  const by=id=>document.getElementById(id);
  function node(tag,value){const e=document.createElement(tag);e.textContent=String(value);return e;}
  function row(values){const e=document.createElement("tr");e.append(...values.map(v=>node("td",v)));return e;}
@@ -82,7 +83,7 @@ function render({snapshot,trades,dailySnapshots}){
  by("public-trades").replaceChildren(...trades.map(t=>row([t.date,t.name+"（"+t.code+"）",t.side,decimal(t.quantity,0),decimal(t.price,3),money(t.amount),t.fee===null?"待对账":money(t.fee)])));
  by("snapshot-view").hidden=false;
  by("snapshot-empty").hidden=true;
- renderChart(collectSnapshots(snapshot,dailySnapshots));
+ renderChart(collectSnapshots(snapshot,dailySnapshots,closeValuations));
 }
 if(typeof document!=="undefined")fetch("live-data.json",{cache:"no-store"}).then(r=>{if(!r.ok)throw Error("data unavailable");return r.json();}).then(render).catch(()=>{document.getElementById("snapshot-empty").textContent="暂时无法加载，请稍后刷新。";});
 if(typeof module!=="undefined")module.exports={render,collectSnapshots};
