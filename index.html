@@ -1,4 +1,4 @@
-<!DOCTYPE html><html lang="zh-Hans"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="双资产历史轮动策略模拟。"><title>双资产轮动回测</title><script src="chart-theme.js?v=theme-choice"></script><link rel="stylesheet" href="style-free-pair.css?v=monthly-rolling"><link rel="stylesheet" href="live-snapshot.css"><script src="vendor/lightweight-charts.js" defer></script><script src="candles.js" defer></script><script src="prices.js" defer></script><script src="pair-588170-515880.js" defer></script><script src="history-515880.js" defer></script><script src="app-close-holdings.js?v=monthly-step-010" defer></script></head>
+<!DOCTYPE html><html lang="zh-Hans"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="双资产历史轮动策略模拟。"><title>双资产轮动回测</title><script src="chart-theme.js?v=theme-choice"></script><link rel="stylesheet" href="style-free-pair.css?v=monthly-rolling"><link rel="stylesheet" href="live-snapshot.css"><script src="vendor/lightweight-charts.js" defer></script><script src="candles.js" defer></script><script src="prices.js" defer></script><script src="pair-588170-515880.js" defer></script><script src="history-515880.js" defer></script><script src="app-close-holdings.js?v=monthly-expanding" defer></script></head>
 <body><header><div class="shell brand"><span class="logo" aria-hidden="true">⇄</span><div class="brand-copy"><h1>双资产轮动回测</h1><p class="period" id="period">800 个交易日 · 历史模拟</p></div><label class="theme-choice">主题 <select id="theme-choice" aria-label="主题"><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select></label></div></header>
 <nav class="shell workspace-tabs" aria-label="双资工作区"><a href="./" aria-current="page">策略回测</a><a href="live.html">真实情况</a></nav>
 <main class="shell">
@@ -49,7 +49,7 @@
 <section class="panel backtest-tab-panel" id="rolling" role="tabpanel" aria-labelledby="tab-rolling" hidden>
 <div class="fold-body"><section class="panel table-panel">
 <div class="section-top"><h2>逐月滚动</h2><span id="rolling-context" class="muted"></span></div>
-<p class="muted">每月只用之前 12 个完整月选阈值，步长 0.10 个百分点。该阈值用一个月，持仓和现金连续结转。</p>
+<p class="muted">满 12 个完整月后开始模拟。每月用最早共同交易日至上月底的全部数据选阈值，步长 0.10 个百分点。持仓和现金连续结转。</p>
 <details class="muted"><summary>稳健选阈值规则</summary><p>比较候选阈值及左右各 0.50 个百分点的三档收益，取三档中最低值最高的一档。新档的最低收益比现用档高超过 0.50 个百分点时才切换。</p></details>
 <p id="rolling-status" class="muted" role="status"></p>
 <div id="rolling-output" hidden>

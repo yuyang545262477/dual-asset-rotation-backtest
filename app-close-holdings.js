@@ -306,7 +306,8 @@ function simulateRolling(capital, sample=accountRows, moves=accountMoves){
  let chosen=null, evalStart=null;
  for(const [m,end] of starts){
   if(m<fullFirst+12||m>last)continue;
-  const from=starts.get(m-12);
+  // Keep the 12-month warm-up, then train from the first shared trading day.
+  const from=0;
   if(from===undefined||from>=end||Array.from({length:12},(_,i)=>m-12+i).some(k=>!starts.has(k)))continue;
   const calibration=sample.slice(from,end), calibrationMoves=moves.slice(from,end);
   // One index is 0.10 percentage points; retain the ±0.50-point robustness check.
