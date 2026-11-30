@@ -86,17 +86,10 @@ function simulate(t, full=false){
  }
  return {value, hold,tr,signals,block,n,log,frames,year,dd};
 }
-function rank(mode="ideal",sample=accountRows,moves=accountMoves){
- const account=mode!=="ideal", evaluate=account?t=>simulateAccount(t,true,capitalByMode[mode],sample,moves,true):simulate;
- const changes=account?moves.slice(1).flatMap(m=>m.spread.map(v=>v-1e-12)):D.slice(1).map(Math.abs);
+function* thresholdCandidates(changes){
  // Between signal boundaries, the ordered trades cannot change.
  const max=.12, cuts=[...new Set([...changes.filter(v=>v>0&&v<max),...Array.from({length:13},(_,i)=>i/100)])].sort((a,b)=>a-b);
- const winners=new Map();
- function record(band,threshold){
-  const {value,tr,nav,fees}=evaluate(+threshold/100);
-  if(!winners.has(band)||value>winners.get(band).value+1e-12)winners.set(band,{band,threshold,value,tr,nav,fees});
- }
- record(0,"0");
+ yield [0,"0"];
  for(let i=0;i<cuts.length-1;i++){
   const lo=cuts[i],hi=cuts[i+1],mid=(lo+hi)*50,band=Math.floor(mid);
   let threshold=String(mid);
@@ -104,9 +97,19 @@ function rank(mode="ideal",sample=accountRows,moves=accountMoves){
    const s=mid.toFixed(d);
    if(+s/100>lo&&+s/100<hi){threshold=s;break;}
   }
-  record(band,threshold);
+  yield [band,threshold];
  }
- record(12,"12");
+ yield [12,"12"];
+}
+function rank(mode="ideal",sample=accountRows,moves=accountMoves){
+ const account=mode!=="ideal", evaluate=account?t=>simulateAccount(t,true,capitalByMode[mode],sample,moves,true):simulate;
+ const changes=account?moves.slice(1).flatMap(m=>m.spread.map(v=>v-1e-12)):D.slice(1).map(Math.abs);
+ const winners=new Map();
+ function record(band,threshold){
+  const {value,tr,nav,fees}=evaluate(+threshold/100);
+  if(!winners.has(band)||value>winners.get(band).value+1e-12)winners.set(band,{band,threshold,value,tr,nav,fees});
+ }
+ for(const [band,threshold] of thresholdCandidates(changes))record(band,threshold);
  return [...winners.values()].sort((a,b)=>b.value-a.value||a.band-b.band).slice(0,5);
 }
 // 以厘记账；手续费和印花税四舍五入至分，过户费按截图示例截到分。费率按每十万成交额表示。
@@ -218,7 +221,7 @@ function nextTradePlans(frame,priceTicks,kinds,threshold,codes,nextDate,buyerMov
  });
 }
 
-function simulateAccount(threshold, trade=true, capital=capitalByMode.account, sample=accountRows, moves=accountMoves, summaryOnly=false){
+function simulateAccount(threshold, trade=true, capital=capitalByMode.account, sample=accountRows, moves=accountMoves, summaryOnly=false, values=null){
  const startCapital=capital*1000,kinds=seriesAssets.map(asset=>asset.kind);
  let cash=startCapital,totalFees=0,benchCash,peak=1,dd=0,signals=0,tr=0,prevYearV=1,prevYearH=1,units=null,anchor=null;
  let value=1,hold=1,nav=0,benchNav=0;
@@ -260,6 +263,7 @@ function simulateAccount(threshold, trade=true, capital=capitalByMode.account, s
   }
   nav=cash+q[0]*a+q[1]*b;benchNav=benchCash+benchQ[0]*a+benchQ[1]*b;
   value=nav/startCapital;hold=benchNav/startCapital;
+  if(values)values[i]=value;
   if(summaryOnly)continue;
   frames.push({date,value,hold,n:units?.join(":")??"—",nav:nav/1000,benchNav:benchNav/1000,cash:cash/1000,closingPositions:p.map((price,j)=>({quantity:q[j],price:price/1000,marketValue:q[j]*price/1000})),fees:totalFees/1000,capacity:allocation.capacity,anchor,portionStatus:allocation.reason});
   peak=Math.max(peak,value);dd=Math.min(dd,value/peak-1);
@@ -283,18 +287,41 @@ function monthlyPerformance(frames,principal){
  }
  return months;
 }
-// The original ranking is replayed at month boundaries for display only.
-function* originalThresholdMonths(mode,sample,moves){
- for(let from=0,end;from<sample.length;from=end){
-  const month=sample[from][0].slice(0,7);
-  for(end=from+1;end<sample.length&&sample[end][0].slice(0,7)===month;end++);
-  const threshold=from?rank(mode,sample.slice(0,from),moves.slice(0,from))[0].threshold:null;
-  const cutoff=from?sample[from-1][0]:null;
-  yield sample.slice(from,end).map(([time])=>({time,threshold,cutoff}));
+// Reuse replays for thresholds which trigger precisely the same trades.
+function* originalThresholdDays(mode,sample,moves){
+ const spreads=[...new Set(moves.slice(1).flatMap(m=>m.spread))].sort((a,b)=>a-b);
+ const changes=[],replays=new Map(),capital=capitalByMode[mode];
+ function getValues(t){
+  // Use the same strict comparison and tolerance as simulateAccount.
+  const comparison=t+1e-12;
+  let lo=0,hi=spreads.length;
+  while(lo<hi){
+   const mid=(lo+hi)>>>1;
+   if(spreads[mid]<=comparison)lo=mid+1;else hi=mid;
+  }
+  if(!replays.has(lo)){
+   const values=new Float64Array(sample.length);
+   simulateAccount(t,true,capital,sample,moves,true,values);
+   replays.set(lo,values);
+  }
+  return replays.get(lo);
+ }
+ for(let i=0;i<sample.length;i++){
+  const time=sample[i][0];
+  if(!i){yield {time,threshold:null,cutoff:null};continue;}
+  // Only thresholds and ending valuations available by the preceding close compete.
+  if(i>1)for(const v of moves[i-1].spread)changes.push(v-1e-12);
+  const winners=new Map();
+  for(const [band,threshold] of thresholdCandidates(changes)){
+   const value=getValues(Number(threshold)/100)[i-1];
+   if(!winners.has(band)||value>winners.get(band).value+1e-12)winners.set(band,{band,threshold,value});
+  }
+  const best=[...winners.values()].sort((a,b)=>b.value-a.value||a.band-b.band)[0];
+  yield {time,threshold:best.threshold,cutoff:sample[i-1][0]};
  }
 }
 function originalThresholdTimeline(mode,sample=accountRows,moves=accountMoves){
- return [...originalThresholdMonths(mode,sample,moves)].flat();
+ return [...originalThresholdDays(mode,sample,moves)];
 }
 if(typeof document!=="undefined"){
  const $=id=>document.getElementById(id), set=(id,v)=>{$(id).textContent=v;};
@@ -471,7 +498,7 @@ if(typeof document!=="undefined"){
    $("account-readout").hidden=true;
    if(!originalThresholdPoints.length)return;
    const p=originalThresholdPoints[index.get(time)??defaultReadoutIndex()];
-   set("readout",p.time+(p.threshold===null?" · 尚无上月数据":" · 原版阈值 "+p.threshold+"% · 数据截至 "+p.cutoff));
+   set("readout",p.time+(p.threshold===null?" · 尚无前一交易日数据":" · 原版阈值 "+p.threshold+"% · 数据截至 "+p.cutoff));
    return;
   }
   if(view==="net"){
@@ -586,11 +613,13 @@ if(typeof document!=="undefined"){
    if(view!=="threshold"||request!==thresholdRequest)return;
    try{
     if(!originalThresholdCache.has(key)){
-     const points=[], months=originalThresholdMonths(modeAtStart,sample,moves);
-     for(const month of months){
-      points.push(...month);
-      await new Promise(resolve=>setTimeout(resolve,0));
-      if(view!=="threshold"||request!==thresholdRequest)return;
+     const points=[];
+     for(const point of originalThresholdDays(modeAtStart,sample,moves)){
+      points.push(point);
+      if(points.length%12===0){
+       await new Promise(resolve=>setTimeout(resolve,0));
+       if(view!=="threshold"||request!==thresholdRequest)return;
+      }
      }
      originalThresholdCache.set(key,points);
     }
@@ -647,7 +676,7 @@ if(typeof document!=="undefined"){
    mainSeries=chart.addSeries(TV.LineSeries,{color:palette.net,lineWidth:2,lineType:TV.LineType.WithSteps,priceLineVisible:false,
     priceFormat:{type:"custom",minMove:.01,formatter:v=>v.toFixed(2)+"%"}});
    host.setAttribute("aria-label","原版阈值曲线");
-   set("graph-summary","每月按上月底前的全部数据选「样本最高」，当月沿用。此线只显示阈值。");
+   set("graph-summary","每个交易日按前一交易日及以前的数据重算「样本最高」。此线只显示阈值。");
    loadOriginalThreshold();
   }else{
    const colors=candleColors();
