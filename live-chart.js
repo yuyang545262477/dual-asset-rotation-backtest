@@ -178,11 +178,10 @@ if(typeof document!=="undefined"){
    if(a.status==="fulfilled"&&b.status==="fulfilled")market=[a.value,b.value];
    render(data.value,...market);
   }catch{
-   document.getElementById("snapshot-empty").textContent="暂时无法加载，稍后自动重试。";
+   document.getElementById("snapshot-empty").textContent="暂时无法加载，重新打开页面可重试。";
   }finally{running=false;}
  }
  refresh();
- setInterval(()=>{if(!document.hidden)refresh();},60000);
  document.addEventListener("visibilitychange",()=>{if(!document.hidden)refresh();});
 }
 if(typeof module!=="undefined")module.exports={render,collectSnapshots,latestValuation,marketData};
