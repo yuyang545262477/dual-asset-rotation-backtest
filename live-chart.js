@@ -1,6 +1,11 @@
 "use strict";
 const labels=["总资产","证券市值","可用资金","可取资金","持仓盈亏","当日盈亏"];
 const money=n=>new Intl.NumberFormat("zh-CN",{style:"currency",currency:"CNY"}).format(n);
+const hasNumber=Number.isFinite;
+const signed=(n,format)=>!hasNumber(n)?"—":(n>0?"+":n<0?"−":"")+format(Math.abs(n));
+const tone=n=>n>0?"live-up":n<0?"live-down":"";
+const percent=n=>decimal(n,2)+"%";
+const cents=n=>Math.round((n+Number.EPSILON)*100)/100;
 const decimal=(n,d)=>n.toLocaleString("zh-CN",{minimumFractionDigits:d,maximumFractionDigits:d});
 function collectSnapshots(snapshot,history=[],valuations=[]){
  const byDate=new Map();
@@ -9,9 +14,38 @@ function collectSnapshots(snapshot,history=[],valuations=[]){
  }
  return [...byDate.values()].sort((a,b)=>a.date.localeCompare(b.date));
 }
+function latestValuation(days,trades,etf,stock){
+ const base=days.at(-1);
+ if(!base||!hasNumber(base.totals?.[2])||trades.some(t=>t.date?.slice(0,10)>base.date))return null;
+ const codes=["588170","600900"], prices=[etf,stock];
+ const positions=codes.map(code=>base.positions?.find(p=>p.code===code));
+ if(positions.some(p=>!p||!hasNumber(p.quantity)||!hasNumber(p.price)))return null;
+ const closing=([date,,price]=[])=>/^\d{4}-\d{2}-\d{2}$/.test(date)&&hasNumber(price)&&price>0;
+ if(prices.some(rows=>!Array.isArray(rows)||!closing(rows.at(-1))||!closing(rows.at(-2))))return null;
+ const date=etf.at(-1)[0], previous=etf.at(-2)[0];
+ if(date<=base.date||stock.at(-1)[0]!==date||stock.at(-2)[0]!==previous||previous<base.date)return null;
+ for(const [i,rows] of prices.entries()){
+  const match=rows.find(row=>row[0]===base.date);
+  // Compare with the recorded close; the broker snapshot can be an intraday price.
+  if(!closing(match)||((base.source==="trade_close"||base.source==="market_close")&&Math.abs(match[2]-positions[i].price)>1e-6))return null;
+  const recent=rows.slice(rows.indexOf(match));
+  if(recent.some((row,j)=>!closing(row)||(j&&Math.abs(row[2]/recent[j-1][2]-1)>(i===0?.202:.102))))return null;
+ }
+ const moved=positions.map((p,i)=>({code:p.code,name:p.name,quantity:p.quantity,price:prices[i].at(-1)[2],value:cents(p.quantity*prices[i].at(-1)[2])}));
+ const value=cents(moved.reduce((sum,p)=>sum+p.value,0)), cash=base.totals[2];
+ const prior=previous===base.date&&base.source==="trade_close"?base.totals[0]:cents(cash+positions.reduce((sum,p,i)=>sum+p.quantity*prices[i].at(-2)[2],0));
+ const pnl=cents(value+cash-prior);
+ return {date,positions:moved,totals:[cents(value+cash),value,cash],source:"market_close",holdingsDate:base.date,dayPnl:pnl,dayReturnPct:prior>0?100*pnl/prior:null};
+}
+function marketData(source,name){
+ const prefix="globalThis."+name+"=";
+ const line=source.trim();
+ if(!line.startsWith(prefix))throw Error("invalid prices");
+ return JSON.parse(line.slice(prefix.length).replace(/;$/,""));
+}
 function renderChart(days){
  const TV=globalThis.LightweightCharts, theme=globalThis.dualChartTheme;
- if(!TV||!days.length)return;
+ if(!TV||!theme||!days.length)return;
  const by=id=>document.getElementById(id), panel=by("live-terminal"), host=by("live-chart"), full=by("live-full");
  panel.hidden=false;
  const palette=theme.palette();
@@ -30,13 +64,13 @@ function renderChart(days){
  if(days.length===1)chart.timeScale().setVisibleLogicalRange({from:-5,to:5});
  else chart.timeScale().fitContent();
  const positionText=(p,label,computed)=>p?label+"｜"+p.name+"："+decimal(p.quantity,0)+(p.code==="600900"?" 股":" 份")+(computed?" · 收盘价 ¥":" · 快照价 ¥")+decimal(p.price,p.code==="600900"?2:3)+" · 市值 "+money(p.value):label+"｜暂无持仓快照";
- const byDate=new Map(days.map((day,i)=>[day.date,i]));
+ let byDate=new Map(days.map((day,i)=>[day.date,i]));
  let selected=days.length-1;
  function show(i){
   selected=i;
   const day=days[i], [a,b]=day.positions??[];
-  const computed=day.source==="trade_close";
-  by("live-chart-date").textContent=day.date+" · 总资产 "+money(day.totals[0])+(computed?" · 按成交及收盘价推算":"");
+  const computed=day.source==="trade_close"||day.source==="market_close";
+  by("live-chart-date").textContent=day.date+" · 总资产 "+money(day.totals[0])+(day.source==="market_close"?" · 按已记录持仓估值":computed?" · 按成交及收盘价推算":"");
   by("live-chart-a").textContent=positionText(a,"A",computed);
   by("live-chart-b").textContent=positionText(b,"B",computed);
   by("live-chart-cash").textContent=Number.isFinite(day.totals[2])?"现金："+money(day.totals[2]):"现金：暂无记录";
@@ -72,18 +106,83 @@ function renderChart(days){
  document.addEventListener("keydown",e=>{
   if(e.key==="Escape"&&panel.classList.contains("full-fallback")){panel.classList.remove("full-fallback");syncFull();}
  });
+ return next=>{
+  const pinned=selected===days.length-1, date=days[selected]?.date;
+  const range=chart.timeScale().getVisibleLogicalRange();
+  const fitted=days.length<2||(range&&range.from<=0&&range.to>=days.length-1);
+  days=next;
+  byDate=new Map(days.map((day,i)=>[day.date,i]));
+  curve.setData(days.map(d=>({time:d.date,value:d.totals[0]})));
+  if(fitted&&days.length>1)chart.timeScale().fitContent();
+  curve.applyOptions({pointMarkersVisible:days.length===1});
+  show(pinned?days.length-1:byDate.get(date)??days.length-1);
+ };
 }
-function render({snapshot,trades,dailySnapshots,closeValuations}){
+let refreshChart, chartKey, bodyKey;
+function render({snapshot,trades=[],dailySnapshots,closeValuations},etf,stock){
  const by=id=>document.getElementById(id);
- function node(tag,value){const e=document.createElement(tag);e.textContent=String(value);return e;}
- function row(values){const e=document.createElement("tr");e.append(...values.map(v=>node("td",v)));return e;}
- by("snapshot-date").textContent=snapshot.date+" · 北京时间 · 券商持仓快照（非实时）";
- by("snapshot-totals").replaceChildren(...snapshot.totals.map((n,i)=>{const e=document.createElement("div");e.append(node("dt",labels[i]),node("dd",money(n)));return e;}));
- by("snapshot-positions").replaceChildren(...snapshot.positions.map(p=>row([p.name+"（"+p.code+"）",decimal(p.quantity,0),decimal(p.available,0),decimal(p.price,3),decimal(p.cost,4),money(p.value),money(p.profit),decimal(p.returnPct,2)+"%"])));
- by("public-trades").replaceChildren(...trades.map(t=>row([t.date,t.name+"（"+t.code+"）",t.side,decimal(t.quantity,0),decimal(t.price,3),money(t.amount),t.fee===null?"待对账":money(t.fee)])));
- by("snapshot-view").hidden=false;
- by("snapshot-empty").hidden=true;
- renderChart(collectSnapshots(snapshot,dailySnapshots,closeValuations));
+ const days=collectSnapshots(snapshot,dailySnapshots,closeValuations);
+ const priced=latestValuation(days,trades,etf,stock);
+ if(priced)days.push(priced);
+ const latest=days.at(-1);
+ if(!latest)throw Error("no holdings");
+ const key=JSON.stringify([latest,trades]);
+ if(key!==bodyKey){
+  function node(tag,value,css){const e=document.createElement(tag);e.textContent=String(value);if(css)e.className=css;return e;}
+  function row(values,styles={}){const e=document.createElement("tr");e.append(...values.map((v,i)=>node("td",v,styles[i])));return e;}
+  const fromBroker=latest===snapshot;
+  const source=fromBroker?"券商持仓快照":priced?"收盘估值 · 按 "+priced.holdingsDate+" 已记录持仓":"收盘估值";
+  const newerTrade=trades.some(t=>t.date?.slice(0,10)>latest.date);
+  const muted=by("snapshot-date");
+  muted.textContent=latest.date+" · 北京时间 · "+source+(newerTrade?" · 有更新的成交，持仓待同步":"");
+  const totals=labels.map((_,i)=>latest.totals[i]);
+  if(!fromBroker&&hasNumber(latest.dayPnl))totals[5]=latest.dayPnl;
+  by("snapshot-totals").replaceChildren(...totals.map((n,i)=>{
+   const e=document.createElement("div"), pnl=i>=4;
+   let value=pnl?signed(n,money):hasNumber(n)?money(n):"—";
+   if(i===5&&hasNumber(latest.dayReturnPct))value+="（"+signed(latest.dayReturnPct,percent)+"）";
+   e.append(node("dt",labels[i]),node("dd",value,pnl?tone(n):""));
+   return e;
+  }));
+  const fixed=(n,d)=>hasNumber(n)?decimal(n,d):"—";
+  by("snapshot-positions").replaceChildren(...(latest.positions??[]).map(p=>row([p.name+"（"+p.code+"）",fixed(p.quantity,0),fixed(p.available,0),fixed(p.price,3),fixed(p.cost,4),hasNumber(p.value)?money(p.value):"—",signed(p.profit,money),signed(p.returnPct,percent)],{6:tone(p.profit),7:tone(p.returnPct)})));
+  by("public-trades").replaceChildren(...trades.map(t=>row([t.date,t.name+"（"+t.code+"）",t.side,decimal(t.quantity,0),decimal(t.price,3),money(t.amount),t.fee===null?"待对账":money(t.fee)],{2:t.side==="买入"?"live-up":t.side==="卖出"?"live-down":""})));
+  by("snapshot-view").hidden=false;
+  by("snapshot-empty").hidden=true;
+  bodyKey=key;
+ }
+ const nextKey=JSON.stringify(days);
+ if(nextKey!==chartKey){
+  if(refreshChart)refreshChart(days);
+  else refreshChart=renderChart(days);
+  chartKey=nextKey;
+ }
 }
-if(typeof document!=="undefined")fetch("live-data.json",{cache:"no-store"}).then(r=>{if(!r.ok)throw Error("data unavailable");return r.json();}).then(render).catch(()=>{document.getElementById("snapshot-empty").textContent="暂时无法加载，请稍后刷新。";});
-if(typeof module!=="undefined")module.exports={render,collectSnapshots};
+if(typeof document!=="undefined"){
+ let running=false, market=[];
+ const load=async(path,parse)=>{
+  const res=await fetch(path,{cache:"no-store",signal:AbortSignal.timeout(12000)});
+  if(!res.ok)throw Error("data unavailable");
+  return parse?parse(await res.text()):res.json();
+ };
+ async function refresh(){
+  if(running)return;
+  running=true;
+  try{
+   const [data,a,b]=await Promise.allSettled([
+    load("live-data.json"),
+    load("pair-588170-515880.js",s=>marketData(s,"ROTATION_ETF_PAIR").candles.a),
+    load("candles.js",s=>marketData(s,"ROTATION_CANDLES").b)
+   ]);
+   if(data.status!=="fulfilled")throw data.reason;
+   if(a.status==="fulfilled"&&b.status==="fulfilled")market=[a.value,b.value];
+   render(data.value,...market);
+  }catch{
+   document.getElementById("snapshot-empty").textContent="暂时无法加载，稍后自动重试。";
+  }finally{running=false;}
+ }
+ refresh();
+ setInterval(()=>{if(!document.hidden)refresh();},60000);
+ document.addEventListener("visibilitychange",()=>{if(!document.hidden)refresh();});
+}
+if(typeof module!=="undefined")module.exports={render,collectSnapshots,latestValuation,marketData};
