@@ -43,7 +43,29 @@ function marketData(source,name){
  if(!line.startsWith(prefix))throw Error("invalid prices");
  return JSON.parse(line.slice(prefix.length).replace(/;$/,""));
 }
-function renderChart(days){
+// Keep the first recorded quantities and cash unchanged. Subsequent points use raw closes,
+ // not the post-trade holdings or the broker's intraday marks.
+function holdValues(days,etf,stock){
+ const first=days[0], codes=["588170","600900"];
+ const holdings=codes.map(code=>first?.positions?.find(p=>p.code===code)?.quantity);
+ const cash=first?.totals?.[2];
+ if(!hasNumber(cash)||holdings.some(n=>!hasNumber(n)||n<0))return new Map();
+ const raw=[etf,stock].map(rows=>new Map((rows??[]).flatMap(row=>
+  hasNumber(row?.[2])&&row[2]>0?[[row[0],row[2]]]:[]
+ )));
+ const points=new Map([[first.date,first.totals[0]]]);
+ for(const day of days.slice(1)){
+  const isClose=day.source==="trade_close"||day.source==="market_close";
+  const prices=codes.map((code,i)=>{
+   const price=isClose?day.positions?.find(p=>p.code===code)?.price:undefined;
+   return hasNumber(price)&&price>0?price:raw[i].get(day.date);
+  });
+  if(prices.some((p,i)=>holdings[i]>0&&!hasNumber(p)))continue;
+  points.set(day.date,cents(cash+holdings.reduce((total,n,i)=>total+(n===0?0:n*prices[i]),0)));
+ }
+ return points;
+}
+function renderChart(days,held){
  const TV=globalThis.LightweightCharts, theme=globalThis.dualChartTheme;
  if(!TV||!theme||!days.length)return;
  const by=id=>document.getElementById(id), panel=by("live-terminal"), host=by("live-chart"), full=by("live-full");
@@ -59,8 +81,14 @@ function renderChart(days){
   localization:{locale:"zh-CN",dateFormat:"yyyy-MM-dd"}
  });
  const curve=chart.addSeries(TV.LineSeries,{color:palette.net,lineWidth:2,priceFormat:{type:"custom",minMove:.01,formatter:money},priceLineVisible:false,pointMarkersVisible:days.length===1,pointMarkersRadius:5});
- curve.setData(days.map(d=>({time:d.date,value:d.totals[0]})));
- theme.watch(p=>{theme.apply(chart,TV,p);curve.applyOptions({color:p.net});});
+ const hold=chart.addSeries(TV.LineSeries,{color:palette.hold,lineStyle:TV.LineStyle.Dashed,lineWidth:2,priceFormat:{type:"custom",minMove:.01,formatter:money},priceLineVisible:false,lastValueVisible:false});
+ function plot(){
+  curve.setData(days.map(d=>({time:d.date,value:d.totals[0]})));
+  hold.setData(days.map(d=>held.has(d.date)?{time:d.date,value:held.get(d.date)}:{time:d.date}));
+  by("live-hold-key").hidden=held.size<2;
+ }
+ plot();
+ theme.watch(p=>{theme.apply(chart,TV,p);curve.applyOptions({color:p.net});hold.applyOptions({color:p.hold});});
  if(days.length===1)chart.timeScale().setVisibleLogicalRange({from:-5,to:5});
  else chart.timeScale().fitContent();
  const positionText=(p,label,computed)=>p?label+"｜"+p.name+"："+decimal(p.quantity,0)+(p.code==="600900"?" 股":" 份")+(computed?" · 收盘价 ¥":" · 快照价 ¥")+decimal(p.price,p.code==="600900"?2:3)+" · 市值 "+money(p.value):label+"｜暂无持仓快照";
@@ -71,6 +99,9 @@ function renderChart(days){
   const day=days[i], [a,b]=day.positions??[];
   const computed=day.source==="trade_close"||day.source==="market_close";
   by("live-chart-date").textContent=day.date+" · 总资产 "+money(day.totals[0])+(day.source==="market_close"?" · 按已记录持仓估值":computed?" · 按成交及收盘价推算":"");
+  const comparison=by("live-chart-hold"), holdValue=held.get(day.date);
+  comparison.hidden=held.size<2||!hasNumber(holdValue);
+  comparison.textContent=comparison.hidden?"":"持有不动 "+money(holdValue);
   by("live-chart-a").textContent=positionText(a,"A",computed);
   by("live-chart-b").textContent=positionText(b,"B",computed);
   by("live-chart-cash").textContent=Number.isFinite(day.totals[2])?"现金："+money(day.totals[2]):"现金：暂无记录";
@@ -106,13 +137,14 @@ function renderChart(days){
  document.addEventListener("keydown",e=>{
   if(e.key==="Escape"&&panel.classList.contains("full-fallback")){panel.classList.remove("full-fallback");syncFull();}
  });
- return next=>{
+ return (next,nextHeld)=>{
   const pinned=selected===days.length-1, date=days[selected]?.date;
   const range=chart.timeScale().getVisibleLogicalRange();
   const fitted=days.length<2||(range&&range.from<=0&&range.to>=days.length-1);
   days=next;
+  held=nextHeld;
   byDate=new Map(days.map((day,i)=>[day.date,i]));
-  curve.setData(days.map(d=>({time:d.date,value:d.totals[0]})));
+  plot();
   if(fitted&&days.length>1)chart.timeScale().fitContent();
   curve.applyOptions({pointMarkersVisible:days.length===1});
   show(pinned?days.length-1:byDate.get(date)??days.length-1);
@@ -151,10 +183,11 @@ function render({snapshot,trades=[],dailySnapshots,closeValuations},etf,stock){
   by("snapshot-empty").hidden=true;
   bodyKey=key;
  }
- const nextKey=JSON.stringify(days);
+ const held=holdValues(days,etf,stock);
+ const nextKey=JSON.stringify([days,[...held]]);
  if(nextKey!==chartKey){
-  if(refreshChart)refreshChart(days);
-  else refreshChart=renderChart(days);
+  if(refreshChart)refreshChart(days,held);
+  else refreshChart=renderChart(days,held);
   chartKey=nextKey;
  }
 }
@@ -184,4 +217,4 @@ if(typeof document!=="undefined"){
  refresh();
  document.addEventListener("visibilitychange",()=>{if(!document.hidden)refresh();});
 }
-if(typeof module!=="undefined")module.exports={render,collectSnapshots,latestValuation,marketData};
+if(typeof module!=="undefined")module.exports={render,collectSnapshots,latestValuation,marketData,holdValues};
