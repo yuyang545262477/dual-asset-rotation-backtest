@@ -159,6 +159,34 @@
       ],
       "dayPnl": -339,
       "dayReturnPct": -1.72
+    },
+    {
+      "date": "2026-12-02",
+      "source": "market_close",
+      "holdingsDate": "2026-12-01",
+      "totals": [
+        19535.6,
+        18894,
+        641.6
+      ],
+      "positions": [
+        {
+          "code": "588170",
+          "name": "科创半导体ETF华夏",
+          "quantity": 12000,
+          "price": 0.801,
+          "value": 9612
+        },
+        {
+          "code": "600900",
+          "name": "长江电力",
+          "quantity": 300,
+          "price": 30.94,
+          "value": 9282
+        }
+      ],
+      "dayPnl": 192,
+      "dayReturnPct": 0.99
     }
   ]
 }
