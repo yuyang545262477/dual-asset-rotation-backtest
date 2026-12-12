@@ -35,6 +35,7 @@ function selectMarket(a,b){
  });
  D=dailyMoves.map(m=>m?.diff??0);
  accountRows=market.candles?.a.map((r,i)=>[r[0],Math.round(r[2]*1000),Math.round(market.candles.b[i][2]*1000)])??[];
+ const pairKey=market.codes.join("/");
  accountMoves=accountRows.map(([date,a,b],i)=>{
   if(!i)return null;
   const [pa,pb]=seriesAssets.map((asset,j)=>{
@@ -42,7 +43,7 @@ function selectMarket(a,b){
    return (factor===1?previous:Math.round(previous/factor/tick[j])*tick[j])-(asset.divs?.[date]??0);
   });
   const spread=[(a-tick[0])/pa-(b+tick[1])/pb,(b-tick[1])/pb-(a+tick[0])/pa];
-  return {a:a/pa-1,b:b/pb-1,diff:Math.max(...spread),spread};
+  return {date,pairKey,a:a/pa-1,b:b/pb-1,diff:Math.max(...spread),spread};
  });
  return true;
 }
@@ -101,8 +102,26 @@ function* thresholdCandidates(changes){
  }
  yield [12,"12"];
 }
-function rank(mode="ideal",sample=accountRows,moves=accountMoves){
- const account=mode!=="ideal", evaluate=account?t=>simulateAccount(t,true,capitalByMode[mode],sample,moves,true):simulate;
+// A window's signals must come from the same dates and ordered asset pair.
+function alignedAccountMoves(sample,moves){
+ if(moves===undefined){
+  if(sample!==accountRows)throw new Error("Custom price sample requires explicit signals");
+  moves=accountMoves;
+ }
+ if(moves.length!==sample.length)throw new Error("Price/signal length mismatch");
+ const pairKey=market.codes.join("/");
+ for(const [i,[date]] of sample.entries()){
+  const signal=moves[i];
+  if(i===0&&signal===null)continue;
+  if(signal?.date!==date)throw new Error("Signal date mismatch: "+date);
+  if(signal.pairKey!==pairKey)throw new Error("Signal market mismatch: "+date);
+ }
+ return moves;
+}
+function rank(mode="ideal",sample=accountRows,moves){
+ const account=mode!=="ideal";
+ if(account)moves=alignedAccountMoves(sample,moves);
+ const evaluate=account?t=>simulateAccount(t,true,capitalByMode[mode],sample,moves,true):simulate;
  const changes=account?moves.slice(1).flatMap(m=>m.spread.map(v=>v-1e-12)):D.slice(1).map(Math.abs);
  const winners=new Map();
  function record(band,threshold){
@@ -221,7 +240,8 @@ function nextTradePlans(frame,priceTicks,kinds,threshold,codes,nextDate,buyerMov
  });
 }
 
-function simulateAccount(threshold, trade=true, capital=capitalByMode.account, sample=accountRows, moves=accountMoves, summaryOnly=false, values=null){
+function simulateAccount(threshold, trade=true, capital=capitalByMode.account, sample=accountRows, moves, summaryOnly=false, values=null){
+ moves=alignedAccountMoves(sample,moves);
  const startCapital=capital*1000,kinds=seriesAssets.map(asset=>asset.kind);
  let cash=startCapital,totalFees=0,benchCash,peak=1,dd=0,signals=0,tr=0,prevYearV=1,prevYearH=1,units=null,anchor=null;
  let value=1,hold=1,nav=0,benchNav=0;
@@ -289,6 +309,7 @@ function monthlyPerformance(frames,principal){
 }
 // Reuse replays for thresholds which trigger precisely the same trades.
 function* originalThresholdDays(mode,sample,moves){
+ moves=alignedAccountMoves(sample,moves);
  const spreads=[...new Set(moves.slice(1).flatMap(m=>m.spread))].sort((a,b)=>a-b);
  const changes=[],replays=new Map(),capital=capitalByMode[mode];
  function getValues(t){
@@ -320,7 +341,7 @@ function* originalThresholdDays(mode,sample,moves){
   yield {time,threshold:best.threshold,cutoff:sample[i-1][0]};
  }
 }
-function originalThresholdTimeline(mode,sample=accountRows,moves=accountMoves){
+function originalThresholdTimeline(mode,sample=accountRows,moves){
  return [...originalThresholdDays(mode,sample,moves)];
 }
 if(typeof document!=="undefined"){
@@ -987,4 +1008,12 @@ if(typeof document!=="undefined"){
   renderTradeMarkers();
  });
 }
-if(typeof module!=="undefined")module.exports={originalThresholdTimeline,accountAllocation,planAccountSwap,tradeFee,affordable,simulate,simulateAccount,rank,rows,dailyMoves,accountMoves,compound,compactMoney,relativeHold,selectMarket,get marketState(){return {rows,accountMoves};}};
+if(typeof module!=="undefined")module.exports={
+ originalThresholdTimeline,accountAllocation,planAccountSwap,tradeFee,affordable,simulate,simulateAccount,rank,
+ compound,compactMoney,relativeHold,selectMarket,
+ get rows(){return rows;},
+ get dailyMoves(){return dailyMoves;},
+ get accountRows(){return accountRows;},
+ get accountMoves(){return accountMoves;},
+ get marketState(){return {rows,dailyMoves,accountRows,accountMoves};}
+};
