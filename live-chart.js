@@ -77,45 +77,50 @@ function renderChart(days,held){
   grid:{vertLines:{color:palette.grid},horzLines:{color:palette.grid}},
   crosshair:{mode:TV.CrosshairMode.Normal},
   rightPriceScale:{borderColor:palette.border,scaleMargins:{top:.12,bottom:.12}},
-  timeScale:{borderColor:palette.border,timeVisible:false},
+  leftPriceScale:{visible:false,borderColor:palette.border,scaleMargins:{top:.1,bottom:.11}},
+  timeScale:{borderColor:palette.border,timeVisible:false,rightOffset:3,fixLeftEdge:true},
   localization:{locale:"zh-CN",dateFormat:"yyyy-MM-dd"}
  });
  const curve=chart.addSeries(TV.LineSeries,{color:palette.net,lineWidth:2,priceFormat:{type:"custom",minMove:.01,formatter:money},priceLineVisible:false,pointMarkersVisible:days.length===1,pointMarkersRadius:5});
  const hold=chart.addSeries(TV.LineSeries,{color:palette.hold,lineStyle:TV.LineStyle.Dashed,lineWidth:2,priceFormat:{type:"custom",minMove:.01,formatter:money},priceLineVisible:false,lastValueVisible:false});
- let gap, zeroLine;
- const gapFormat=n=>signed(n,money);
- function plotGap(){
-  if(held.size<2){
-   if(gap){chart.removeSeries(gap);gap=zeroLine=null;}
-   return;
+ const assetButton=by("live-assets-toggle"), gapButton=by("live-gap-toggle");
+ const gap=chart.addSeries(TV.LineSeries,{
+  color:palette.gap,lineWidth:2,visible:false,priceScaleId:"left",lastValueVisible:false,priceLineVisible:false,
+  priceFormat:{type:"custom",minMove:.01,formatter:n=>signed(n,money)},
+  autoscaleInfoProvider:base=>{
+   const info=base();
+   if(!info?.priceRange)return info;
+   const {minValue,maxValue}=info.priceRange;
+   return {...info,priceRange:{minValue:Math.min(0,minValue),maxValue:Math.max(0,maxValue)}};
   }
-  if(!gap){
-   const colors=theme.palette();
-   gap=chart.addSeries(TV.LineSeries,{
-    color:colors.gap,lineWidth:2,priceFormat:{type:"custom",minMove:.01,formatter:gapFormat},priceLineVisible:false,
-    autoscaleInfoProvider:base=>{
-     const info=base();
-     if(!info?.priceRange)return info;
-     const {minValue,maxValue}=info.priceRange;
-     return {...info,priceRange:{minValue:Math.min(0,minValue),maxValue:Math.max(0,maxValue)}};
-    }
-   },1);
-   chart.panes()[1].setHeight(Math.max(92,Math.round(host.clientHeight*.24)));
-   zeroLine=gap.createPriceLine({price:0,color:colors.zero,lineStyle:TV.LineStyle.Dashed,axisLabelVisible:true,title:"实盘差值"});
-  }
-  gap.setData(days.map(d=>{
-   const baseline=held.get(d.date);
-   return hasNumber(baseline)?{time:d.date,value:cents(d.totals[0]-baseline)}:{time:d.date};
-  }));
+ });
+ const zeroLine=gap.createPriceLine({price:0,color:palette.zero,lineStyle:TV.LineStyle.Dashed,axisLabelVisible:false});
+ let comparing=false;
+ const gapAt=day=>held.has(day.date)?cents(day.totals[0]-held.get(day.date)):undefined;
+ function showComparison(on){
+  comparing=on&&held.size>=2;
+  curve.applyOptions({visible:!comparing});
+  hold.applyOptions({visible:!comparing});
+  gap.applyOptions({visible:comparing});
+  chart.applyOptions({leftPriceScale:{visible:false},rightPriceScale:{visible:!comparing}});
+  assetButton.setAttribute("aria-pressed",String(!comparing));
+  gapButton.setAttribute("aria-pressed",String(comparing));
+  by("live-hold-key").hidden=comparing||held.size<2;
  }
+ assetButton.addEventListener("click",()=>showComparison(false));
+ gapButton.addEventListener("click",()=>showComparison(true));
  function plot(){
   curve.setData(days.map(d=>({time:d.date,value:d.totals[0]})));
   hold.setData(days.map(d=>held.has(d.date)?{time:d.date,value:held.get(d.date)}:{time:d.date}));
-  plotGap();
-  by("live-hold-key").hidden=held.size<2;
+  gap.setData(days.map(d=>{
+   const value=gapAt(d);
+   return value===undefined?{time:d.date}:{time:d.date,value};
+  }));
+  gapButton.hidden=held.size<2;
+  showComparison(comparing);
  }
  plot();
- theme.watch(p=>{theme.apply(chart,TV,p);curve.applyOptions({color:p.net});hold.applyOptions({color:p.hold});gap?.applyOptions({color:p.gap});zeroLine?.applyOptions({color:p.zero});});
+ theme.watch(p=>{theme.apply(chart,TV,p);curve.applyOptions({color:p.net});hold.applyOptions({color:p.hold});gap.applyOptions({color:p.gap});zeroLine.applyOptions({color:p.zero});});
  if(days.length===1)chart.timeScale().setVisibleLogicalRange({from:-5,to:5});
  else chart.timeScale().fitContent();
  const positionText=(p,label,computed)=>p?label+"｜"+p.name+"："+decimal(p.quantity,0)+(p.code==="600900"?" 股":" 份")+(computed?" · 收盘价 ¥":" · 快照价 ¥")+decimal(p.price,p.code==="600900"?2:3)+" · 市值 "+money(p.value):label+"｜暂无持仓快照";
@@ -151,7 +156,9 @@ function renderChart(days,held){
   const i=Math.max(0,Math.min(days.length-1,target));
   const range=chart.timeScale().getVisibleLogicalRange();
   if(range&&(i<range.from||i>range.to))chart.timeScale().scrollToPosition(i-days.length+1,false);
-  chart.setCrosshairPosition(days[i].totals[0],days[i].date,curve);
+  const point=comparing?gapAt(days[i]):days[i].totals[0];
+  if(hasNumber(point))chart.setCrosshairPosition(point,days[i].date,comparing?gap:curve);
+  else chart.clearCrosshairPosition();
   show(i);
  });
  function syncFull(){
