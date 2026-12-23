@@ -2,3 +2,16 @@
 .live-up{color:#b72f43}.live-down{color:#087453}
 [data-theme="dark"] .live-up{color:#ff8799}
 [data-theme="dark"] .live-down{color:#61dcb0}
+
+.live-readout{width:min(100%,35rem);min-width:0;font-variant-numeric:tabular-nums}
+.live-readout-date{font-size:.875rem;font-weight:700}
+.live-readout-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:clamp(5px,1vw,12px);margin:6px 0 8px;text-align:right}
+.live-readout-metrics dt,.live-readout-meta{color:var(--muted);font-size:.75rem}
+.live-readout-metrics dd{margin:2px 0 0;font-weight:650;font-size:clamp(.82rem,2.9vw,1rem)}
+.live-readout-metrics dd strong,.live-readout-metrics dd span{white-space:nowrap}
+.live-readout-positions{width:100%;min-width:0;table-layout:auto;font-size:clamp(.72rem,2.8vw,.875rem)}
+.live-readout-positions :is(th,td){border:0;background:none;padding:2px 0 2px 8px;text-align:right;white-space:nowrap}
+.live-readout-positions :first-child:is(th,td){text-align:left;padding-left:0;white-space:normal;overflow-wrap:anywhere}
+.live-readout-positions thead th{color:var(--muted);font-weight:500}
+.live-readout-positions tbody th{font-weight:550}
+.live-readout-meta{margin-top:5px}

@@ -123,27 +123,36 @@ function renderChart(days,held){
  theme.watch(p=>{theme.apply(chart,TV,p);curve.applyOptions({color:p.net});hold.applyOptions({color:p.hold});gap.applyOptions({color:p.gap});zeroLine.applyOptions({color:p.zero});});
  if(days.length===1)chart.timeScale().setVisibleLogicalRange({from:-5,to:5});
  else chart.timeScale().fitContent();
- const positionText=(p,label,computed)=>p?label+"｜"+p.name+"："+decimal(p.quantity,0)+(p.code==="600900"?" 股":" 份")+(computed?" · 收盘价 ¥":" · 快照价 ¥")+decimal(p.price,p.code==="600900"?2:3)+" · 市值 "+money(p.value):label+"｜暂无持仓快照";
+ function showPosition(id,p){
+  const format=(value,formatter)=>hasNumber(value)?formatter(value):"—";
+  const values=[format(p?.quantity,n=>decimal(n,0)+(p.code==="600900"?" 股":" 份")),
+   format(p?.price,n=>"¥"+decimal(n,p.code==="600900"?2:3)),
+   format(p?.value,money)];
+  Array.from(by(id).cells).slice(1).forEach((cell,k)=>{cell.textContent=values[k];});
+ }
  let byDate=new Map(days.map((day,i)=>[day.date,i]));
  let selected=days.length-1;
  function show(i){
   selected=i;
-  const day=days[i], [a,b]=day.positions??[];
+  const day=days[i];
+  const [a,b]=["588170","600900"].map(code=>day.positions?.find(p=>p.code===code));
   const computed=day.source==="trade_close"||day.source==="market_close";
-  by("live-chart-date").textContent=day.date+" · 总资产 "+money(day.totals[0])+(day.source==="market_close"?" · 按已记录持仓估值":computed?" · 按成交及收盘价推算":"");
-  const comparison=by("live-chart-hold"), holdValue=held.get(day.date);
-  comparison.hidden=held.size<2||!hasNumber(holdValue);
-  comparison.textContent=comparison.hidden?"":"持有不动 "+money(holdValue);
-  const gapRow=by("live-chart-gap"), gapValue=by("live-chart-gap-value");
-  gapRow.hidden=comparison.hidden;
-  const gap=cents(day.totals[0]-holdValue);
-  gapValue.className=gapRow.hidden?"":tone(gap);
-  const rate=gapRow.hidden||!(holdValue>0)?"":signed(100*gap/holdValue,percent);
+  by("live-chart-date").textContent=day.date+(computed?" 收盘":" · 持仓快照");
+  by("live-chart-total").textContent=money(day.totals[0]);
+  const holdValue=held.get(day.date), gap=gapAt(day);
+  const available=held.size>=2&&hasNumber(gap);
+  by("live-chart-hold").textContent=available?money(holdValue):"—";
+  const rate=available&&holdValue>0?signed(100*gap/holdValue,percent):"";
   by("live-gap-rate").textContent=rate?" "+rate:"";
-  gapValue.textContent=gapRow.hidden?"":signed(gap,money)+(rate?"（"+rate+"）":"");
-  by("live-chart-a").textContent=positionText(a,"A",computed);
-  by("live-chart-b").textContent=positionText(b,"B",computed);
-  by("live-chart-cash").textContent=Number.isFinite(day.totals[2])?"现金："+money(day.totals[2]):"现金：暂无记录";
+  const gapValue=by("live-chart-gap-value"), gapPercent=by("live-chart-gap-percent");
+  gapValue.className=gapPercent.className=available?tone(gap):"";
+  gapValue.textContent=available?signed(gap,money):"—";
+  gapPercent.textContent=rate?"（"+rate+"）":"";
+  showPosition("live-chart-a",a);
+  showPosition("live-chart-b",b);
+  by("live-chart-price-label").textContent=computed?"收盘价":"快照价";
+  by("live-chart-cash").textContent="现金 "+(hasNumber(day.totals[2])?money(day.totals[2]):"—");
+  by("live-chart-source").textContent=day.source==="market_close"?"按已记录持仓估值":computed?"按成交及收盘价推算":"券商持仓快照";
  }
  const keyOf=t=>typeof t==="string"?t:t&&[t.year,String(t.month).padStart(2,"0"),String(t.day).padStart(2,"0")].join("-");
  chart.subscribeCrosshairMove(({time})=>{
