@@ -102,6 +102,11 @@ function renderChart(days,held){
   const comparison=by("live-chart-hold"), holdValue=held.get(day.date);
   comparison.hidden=held.size<2||!hasNumber(holdValue);
   comparison.textContent=comparison.hidden?"":"持有不动 "+money(holdValue);
+  const gapRow=by("live-chart-gap"), gapValue=by("live-chart-gap-value");
+  gapRow.hidden=comparison.hidden;
+  const gap=cents(day.totals[0]-holdValue);
+  gapValue.className=gapRow.hidden?"":tone(gap);
+  gapValue.textContent=gapRow.hidden?"":signed(gap,money)+(holdValue>0?"（"+signed(100*gap/holdValue,percent)+"）":"");
   by("live-chart-a").textContent=positionText(a,"A",computed);
   by("live-chart-b").textContent=positionText(b,"B",computed);
   by("live-chart-cash").textContent=Number.isFinite(day.totals[2])?"现金："+money(day.totals[2]):"现金：暂无记录";
