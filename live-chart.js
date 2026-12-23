@@ -82,13 +82,40 @@ function renderChart(days,held){
  });
  const curve=chart.addSeries(TV.LineSeries,{color:palette.net,lineWidth:2,priceFormat:{type:"custom",minMove:.01,formatter:money},priceLineVisible:false,pointMarkersVisible:days.length===1,pointMarkersRadius:5});
  const hold=chart.addSeries(TV.LineSeries,{color:palette.hold,lineStyle:TV.LineStyle.Dashed,lineWidth:2,priceFormat:{type:"custom",minMove:.01,formatter:money},priceLineVisible:false,lastValueVisible:false});
+ let gap, zeroLine;
+ const gapFormat=n=>signed(n,money);
+ function plotGap(){
+  if(held.size<2){
+   if(gap){chart.removeSeries(gap);gap=zeroLine=null;}
+   return;
+  }
+  if(!gap){
+   const colors=theme.palette();
+   gap=chart.addSeries(TV.LineSeries,{
+    color:colors.gap,lineWidth:2,priceFormat:{type:"custom",minMove:.01,formatter:gapFormat},priceLineVisible:false,
+    autoscaleInfoProvider:base=>{
+     const info=base();
+     if(!info?.priceRange)return info;
+     const {minValue,maxValue}=info.priceRange;
+     return {...info,priceRange:{minValue:Math.min(0,minValue),maxValue:Math.max(0,maxValue)}};
+    }
+   },1);
+   chart.panes()[1].setHeight(Math.max(92,Math.round(host.clientHeight*.24)));
+   zeroLine=gap.createPriceLine({price:0,color:colors.zero,lineStyle:TV.LineStyle.Dashed,axisLabelVisible:true,title:"实盘差值"});
+  }
+  gap.setData(days.map(d=>{
+   const baseline=held.get(d.date);
+   return hasNumber(baseline)?{time:d.date,value:cents(d.totals[0]-baseline)}:{time:d.date};
+  }));
+ }
  function plot(){
   curve.setData(days.map(d=>({time:d.date,value:d.totals[0]})));
   hold.setData(days.map(d=>held.has(d.date)?{time:d.date,value:held.get(d.date)}:{time:d.date}));
+  plotGap();
   by("live-hold-key").hidden=held.size<2;
  }
  plot();
- theme.watch(p=>{theme.apply(chart,TV,p);curve.applyOptions({color:p.net});hold.applyOptions({color:p.hold});});
+ theme.watch(p=>{theme.apply(chart,TV,p);curve.applyOptions({color:p.net});hold.applyOptions({color:p.hold});gap?.applyOptions({color:p.gap});zeroLine?.applyOptions({color:p.zero});});
  if(days.length===1)chart.timeScale().setVisibleLogicalRange({from:-5,to:5});
  else chart.timeScale().fitContent();
  const positionText=(p,label,computed)=>p?label+"｜"+p.name+"："+decimal(p.quantity,0)+(p.code==="600900"?" 股":" 份")+(computed?" · 收盘价 ¥":" · 快照价 ¥")+decimal(p.price,p.code==="600900"?2:3)+" · 市值 "+money(p.value):label+"｜暂无持仓快照";
