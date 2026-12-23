@@ -1,27 +1,27 @@
-<!doctype html><html lang="zh-Hans"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'"><title>真实情况｜双资</title><script src="chart-theme.js?v=theme-choice"></script><link rel="stylesheet" href="style-free-pair.css?v=theme-choice"><link rel="stylesheet" href="live-snapshot.css?v=readout-columns"><script src="vendor/lightweight-charts.js" defer></script><script src="live-chart.js?v=readout-columns" defer></script></head><body><header><div class="shell brand"><span class="logo" aria-hidden="true">⇄</span><div class="brand-copy"><h1>双资产轮动回测</h1><p class="period">实盘持仓快照</p></div><label class="theme-choice">主题 <select id="theme-choice" aria-label="主题"><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select></label></div></header>
+<!doctype html><html lang="zh-Hans"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'"><title>真实情况｜双资</title><script src="chart-theme.js?v=theme-choice"></script><link rel="stylesheet" href="style-free-pair.css?v=original-threshold-chart"><link rel="stylesheet" href="live-snapshot.css?v=readout-5"><script src="vendor/lightweight-charts.js" defer></script><script src="live-chart.js?v=readout-4" defer></script></head><body><header><div class="shell brand"><span class="logo" aria-hidden="true">⇄</span><div class="brand-copy"><h1>双资产轮动回测</h1><p class="period">实盘持仓快照</p></div><label class="theme-choice">主题 <select id="theme-choice" aria-label="主题"><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select></label></div></header>
 <nav class="shell workspace-tabs" aria-label="双资工作区"><a href="./">策略回测</a><a href="live.html" aria-current="page">真实情况</a></nav>
 <main class="shell">
 <section class="panel terminal" id="live-terminal" aria-label="实盘资产图表" hidden>
  <div class="terminal-bar"><div class="instrument-tabs" role="group" aria-label="选择图表"><button id="live-assets-toggle" type="button" aria-pressed="true" aria-controls="live-chart">实盘总资产</button><button id="live-gap-toggle" type="button" aria-pressed="false" aria-controls="live-chart" title="实盘总资产减去持有不动总资产，以 ¥0 为基准" hidden>比持有<span id="live-gap-rate"></span></button><small id="live-hold-key" class="muted" title="以首个实盘快照为起点，固定持仓数量和现金，之后按收盘价估值" hidden>· 持有不动（虚线）</small></div><button id="live-full" class="full" type="button" aria-pressed="false">⛶ 全屏</button></div>
- <div class="terminal-info">
+ <div class="chart-stage">
+  <div class="tv-frame" id="live-chart" tabindex="0" aria-label="实盘与持有不动总资产走势及差值" aria-keyshortcuts="ArrowLeft ArrowRight Home End"></div>
   <section class="live-readout" aria-label="所选日期的实盘详情">
    <p class="live-readout-date" id="live-chart-date"></p>
    <dl class="live-readout-metrics">
-    <div><dt>实盘总资产</dt><dd id="live-chart-total"></dd></div>
-    <div><dt>持有不动</dt><dd id="live-chart-hold"></dd></div>
-    <div><dt>比持有</dt><dd><strong id="live-chart-gap-value"></strong> <span id="live-chart-gap-percent"></span></dd></div>
+    <div><dt>当日盈亏</dt><dd><strong id="live-chart-day"></strong><span id="live-chart-day-percent"></span></dd></div>
+    <div><dt>比持有</dt><dd><strong id="live-chart-gap-value"></strong><span id="live-chart-gap-percent"></span></dd></div>
+    <div class="live-readout-balance"><dt>实盘总资产</dt><dd id="live-chart-total"></dd></div>
+    <div class="live-readout-balance"><dt>持有不动</dt><dd id="live-chart-hold"></dd></div>
    </dl>
-   <table class="live-readout-positions" aria-label="所选日期的持仓">
-    <thead><tr><th scope="col">标的</th><th scope="col">持仓</th><th scope="col" id="live-chart-price-label">收盘价</th><th scope="col">市值</th></tr></thead>
-    <tbody>
-     <tr id="live-chart-a"><th scope="row">A · 科创半导体 ETF</th><td></td><td></td><td></td></tr>
-     <tr id="live-chart-b"><th scope="row">B · 长江电力</th><td></td><td></td><td></td></tr>
-    </tbody>
-   </table>
-   <p class="live-readout-meta"><span id="live-chart-cash"></span> · <span id="live-chart-source"></span></p>
+   <div class="live-readout-positions" role="group" aria-label="所选日期的持仓">
+    <div id="live-chart-a">A · 科创半导体 ETF <span id="live-chart-a-move"></span></div>
+    <span id="live-chart-a-quantity"></span><span id="live-chart-a-price"></span><span id="live-chart-a-value"></span>
+    <div id="live-chart-b">B · 长江电力 <span id="live-chart-b-move"></span></div>
+    <span id="live-chart-b-quantity"></span><span id="live-chart-b-price"></span><span id="live-chart-b-value"></span>
+   </div>
+   <p class="live-readout-meta" id="live-chart-cash"></p>
   </section>
  </div>
- <div class="tv-frame" id="live-chart" tabindex="0" aria-label="实盘与持有不动总资产走势及差值" aria-keyshortcuts="ArrowLeft ArrowRight Home End"></div>
  <div class="terminal-foot"><span>券商持仓快照／收盘推算 · 非实时</span><a href="https://www.tradingview.com/" rel="noopener noreferrer">图表由 TradingView 提供</a></div>
 </section>
 <section class="panel live-card"><h2>总体情况</h2><p id="snapshot-empty">正在载入实盘记录…</p><div id="snapshot-view" hidden><p class="muted" id="snapshot-date"></p><dl class="live-kpis" id="snapshot-totals"></dl><div class="scroll"><table aria-label="实盘持仓"><thead><tr><th>标的</th><th>持仓</th><th>可卖</th><th>现价</th><th>券商成本</th><th>市值</th><th>持仓盈亏</th><th>持仓收益率</th></tr></thead><tbody id="snapshot-positions"></tbody></table></div></div></section>

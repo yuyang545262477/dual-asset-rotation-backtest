@@ -65,6 +65,24 @@ function holdValues(days,etf,stock){
  }
  return points;
 }
+// Raw closes lack exchange reference prices on these split/ex-dividend dates (see app-close-holdings.js).
+const actionDates={
+ "588170":new Set(["2026-07-06"]),
+ "600900":new Set(["2024-07-19","2025-01-24","2025-07-18","2026-02-12","2026-07-17"])
+};
+function dailyChanges(code,rows){
+ const changes=new Map();
+ if(!Array.isArray(rows))return changes;
+ for(let i=1;i<rows.length;i++){
+  const prev=rows[i-1], current=rows[i];
+  if(![prev,current].every(row=>Array.isArray(row)&&/^\d{4}-\d{2}-\d{2}$/.test(row[0])&&hasNumber(row[2])&&row[2]>0))continue;
+  const date=current[0];
+  if(prev[0]>=date||actionDates[code].has(date))continue;
+  const move=current[2]/prev[2]-1;
+  if(Math.abs(move)<=(code==="588170"?.202:.102))changes.set(date,100*move);
+ }
+ return changes;
+}
 function renderChart(days,held){
  const TV=globalThis.LightweightCharts, theme=globalThis.dualChartTheme;
  if(!TV||!theme||!days.length)return;
@@ -123,12 +141,14 @@ function renderChart(days,held){
  theme.watch(p=>{theme.apply(chart,TV,p);curve.applyOptions({color:p.net});hold.applyOptions({color:p.hold});gap.applyOptions({color:p.gap});zeroLine.applyOptions({color:p.zero});});
  if(days.length===1)chart.timeScale().setVisibleLogicalRange({from:-5,to:5});
  else chart.timeScale().fitContent();
- function showPosition(id,p){
+ function showPosition(id,p,move,priceLabel){
   const format=(value,formatter)=>hasNumber(value)?formatter(value):"—";
-  const values=[format(p?.quantity,n=>decimal(n,0)+(p.code==="600900"?" 股":" 份")),
-   format(p?.price,n=>"¥"+decimal(n,p.code==="600900"?2:3)),
-   format(p?.value,money)];
-  Array.from(by(id).cells).slice(1).forEach((cell,k)=>{cell.textContent=values[k];});
+  const rate=by(id+"-move");
+  rate.textContent=signed(move,percent);
+  rate.className=tone(move);
+  by(id+"-quantity").textContent=format(p?.quantity,n=>decimal(n,0)+(p.code==="600900"?" 股":" 份"));
+  by(id+"-price").textContent=priceLabel+" "+format(p?.price,n=>"¥"+decimal(n,p.code==="600900"?2:3));
+  by(id+"-value").textContent="市值 "+format(p?.value,money);
  }
  let byDate=new Map(days.map((day,i)=>[day.date,i]));
  let selected=days.length-1;
@@ -138,21 +158,26 @@ function renderChart(days,held){
   const [a,b]=["588170","600900"].map(code=>day.positions?.find(p=>p.code===code));
   const computed=day.source==="trade_close"||day.source==="market_close";
   by("live-chart-date").textContent=day.date+(computed?" 收盘":" · 持仓快照");
+  const change=by("live-chart-day"), dailyRate=by("live-chart-day-percent");
+  change.textContent=signed(day.dayPnl,money);
+  dailyRate.textContent=hasNumber(day.dayReturnPct)?signed(day.dayReturnPct,percent):"";
+  change.className=dailyRate.className=hasNumber(day.dayPnl)?tone(day.dayPnl):"";
   by("live-chart-total").textContent=money(day.totals[0]);
   const holdValue=held.get(day.date), gap=gapAt(day);
   const available=held.size>=2&&hasNumber(gap);
   by("live-chart-hold").textContent=available?money(holdValue):"—";
   const rate=available&&holdValue>0?signed(100*gap/holdValue,percent):"";
-  by("live-gap-rate").textContent=rate?" "+rate:"";
+  const toggleRate=by("live-gap-rate");
+  toggleRate.textContent=rate?" "+rate:"";
+  toggleRate.className=rate?tone(gap):"";
   const gapValue=by("live-chart-gap-value"), gapPercent=by("live-chart-gap-percent");
   gapValue.className=gapPercent.className=available?tone(gap):"";
   gapValue.textContent=available?signed(gap,money):"—";
-  gapPercent.textContent=rate?"（"+rate+"）":"";
-  showPosition("live-chart-a",a);
-  showPosition("live-chart-b",b);
-  by("live-chart-price-label").textContent=computed?"收盘价":"快照价";
+  gapPercent.textContent=rate;
+  const priceLabel=computed?"收盘":"快照价";
+  showPosition("live-chart-a",a,day.moveA,priceLabel);
+  showPosition("live-chart-b",b,day.moveB,priceLabel);
   by("live-chart-cash").textContent="现金 "+(hasNumber(day.totals[2])?money(day.totals[2]):"—");
-  by("live-chart-source").textContent=day.source==="market_close"?"按已记录持仓估值":computed?"按成交及收盘价推算":"券商持仓快照";
  }
  const keyOf=t=>typeof t==="string"?t:t&&[t.year,String(t.month).padStart(2,"0"),String(t.day).padStart(2,"0")].join("-");
  chart.subscribeCrosshairMove(({time})=>{
@@ -234,10 +259,12 @@ function render({snapshot,trades=[],dailySnapshots,closeValuations},etf,stock){
   bodyKey=key;
  }
  const held=holdValues(days,etf,stock);
- const nextKey=JSON.stringify([days,[...held]]);
+ const a=dailyChanges("588170",etf), b=dailyChanges("600900",stock);
+ const chartDays=days.map(day=>({...day,moveA:a.get(day.date),moveB:b.get(day.date)}));
+ const nextKey=JSON.stringify([chartDays,[...held]]);
  if(nextKey!==chartKey){
-  if(refreshChart)refreshChart(days,held);
-  else refreshChart=renderChart(days,held);
+  if(refreshChart)refreshChart(chartDays,held);
+  else refreshChart=renderChart(chartDays,held);
   chartKey=nextKey;
  }
 }
@@ -267,4 +294,4 @@ if(typeof document!=="undefined"){
  refresh();
  document.addEventListener("visibilitychange",()=>{if(!document.hidden)refresh();});
 }
-if(typeof module!=="undefined")module.exports={render,collectSnapshots,latestValuation,marketData,holdValues};
+if(typeof module!=="undefined")module.exports={render,collectSnapshots,latestValuation,marketData,holdValues,dailyChanges};
