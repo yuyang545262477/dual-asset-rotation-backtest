@@ -41,15 +41,19 @@ test('crosshair shows account change independently of the hold comparison', t =>
     delete global.LightweightCharts;
   });
 
-  let labelText;
-  by('live-chart-trades').replaceChildren = row => { labelText = row?.textContent || ''; };
+  let labelText, colors;
+  by('live-chart-trades').replaceChildren = (...items) => {
+    labelText = items.map(item => item.textContent ?? item).join('').replace(/\s+/g, ' ');
+    colors = items.filter(item => item.className).map(item => item.className);
+  };
   const zero = {...data.snapshot, date: '2026-11-26', dayPnl: 0, dayReturnPct: 0};
   render({...data, dailySnapshots: [zero, ...data.dailySnapshots]});
   assert.deepEqual(markers, ['2026-11-27', '2026-11-30'].map(time => ({
     time, position: 'aboveBar', shape: 'arrowDown', color: 'pink', size: 1
   })));
   move({time: '2026-11-30'});
-  assert.equal(labelText, '换仓 A → B');
+  assert.equal(labelText, '当日调仓 A −3,900 份 B +100 股');
+  assert.deepEqual(colors, ['live-down', 'live-up']);
   move({time: '2026-12-01'});
   assert.equal(labelText, '');
   function check(time, change, dailyRate, color, rate, rateColor) {
@@ -112,8 +116,13 @@ test('crosshair shows account change independently of the hold comparison', t =>
   const buyA = {...sellA, side: '买入', date: '2026-11-30 14:53:00'};
   const sellB = {...buyB, side: '卖出'};
   for (const [trades, label] of [
-    [[buyA], '买入 A'], [[sellB], '卖出 B'], [[sellB, buyA], '换仓 B → A'],
-    [[buyB, sellA, buyA], '有成交'], [[buyA, buyB, sellA], '有成交']
+    [[buyA], '当日调仓 A +3,900 份'], [[sellB], '当日调仓 B −100 股'],
+    [[sellB, buyA], '当日调仓 A +3,900 份 B −100 股'],
+    [[buyB, sellA, buyA], '当日调仓 A 0 份 B +100 股'],
+    [[buyA, buyB, sellA], '当日调仓 A 0 份 B +100 股'],
+    [[buyA, sellA], '当日调仓 A 0 份'],
+    [[buyA, {...buyA, quantity: 200}, sellA], '当日调仓 A +200 份'],
+    [[{...buyA, quantity: -1}], '有成交']
   ]) {
     render({...history, trades}, etf, stock);
     assert.deepEqual(markers, [{
@@ -123,7 +132,7 @@ test('crosshair shows account change independently of the hold comparison', t =>
   }
   render({...history, trades: [sellA]}, etf, stock);
   assert.deepEqual(markers.map(m => m.shape), ['arrowDown']);
-  assert.equal(labelText, '卖出 A');
+  assert.equal(labelText, '当日调仓 A −3,900 份');
   render({...history, trades: [{...buyB, code: 'unknown'}]}, etf, stock);
   assert.deepEqual(markers, []);
   assert.equal(labelText, '有成交');

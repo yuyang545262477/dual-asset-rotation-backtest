@@ -88,13 +88,16 @@ function tradeSummary(trades){
  const known=trades.filter(t=>t.code==="588170"||t.code==="600900").sort((a,b)=>b.date.localeCompare(a.date));
  // 优先最近的买入，只有卖出时用卖出的标的判断箭头方向。
  const trade=known.find(t=>t.side==="买入")||known[0];
- if(!trade)return {label:"有成交"};
- const target=t=>t.side==="买入"?t.code==="600900":t.code==="588170";
- const toB=target(trade);
- if(known.length!==trades.length||known.some(t=>target(t)!==toB))return {toB,label:"有成交"};
- const swap=known.some(t=>t.side!==trade.side);
- const label=swap?(toB?"换仓 A → B":"换仓 B → A"):trade.side+(trade.code==="600900"?" B":" A");
- return {toB,label,css:trade.side==="买入"?"live-up":"live-down"};
+ const toB=trade&&(trade.side==="买入"?trade.code==="600900":trade.code==="588170");
+ if(known.length!==trades.length||known.some(t=>!Number.isSafeInteger(t.quantity)||t.quantity<=0))return {toB};
+ // 只列有成交的标的，买卖相抵时仍显示净变动 0。
+ const changes=[["588170","A","份"],["600900","B","股"]].flatMap(([code,name,unit])=>{
+  const fills=known.filter(t=>t.code===code);
+  if(!fills.length)return [];
+  const net=fills.reduce((sum,t)=>sum+(t.side==="买入"?t.quantity:-t.quantity),0);
+  return {name,unit,net};
+ });
+ return {toB,changes};
 }
 function renderChart(days,held){
  const TV=globalThis.LightweightCharts, theme=globalThis.dualChartTheme;
@@ -201,12 +204,18 @@ function renderChart(days,held){
   showPosition("live-chart-a",a,day.moveA,priceLabel);
   showPosition("live-chart-b",b,day.moveB,priceLabel);
   const trades=by("live-chart-trades");
-  if(day.trade){
-   const row=document.createElement("span");
-   row.className=day.trade.css||"";
-   row.textContent=day.trade.label;
-   trades.replaceChildren(row);
-  }else trades.replaceChildren();
+  if(!day.trade)trades.replaceChildren();
+  else if(!day.trade.changes)trades.replaceChildren("有成交");
+  else{
+   const title=document.createElement("strong");
+   title.textContent="当日调仓";
+   trades.replaceChildren(title,...day.trade.changes.flatMap(({name,unit,net})=>{
+    const value=document.createElement("strong");
+    value.className=tone(net);
+    value.textContent=signed(net,n=>decimal(n,0))+" "+unit;
+    return ["　"+name+" ",value];
+   }));
+  }
   by("live-chart-cash").textContent="现金 "+(hasNumber(day.totals[2])?money(day.totals[2]):"—");
  }
  const keyOf=t=>typeof t==="string"?t:t&&[t.year,String(t.month).padStart(2,"0"),String(t.day).padStart(2,"0")].join("-");
