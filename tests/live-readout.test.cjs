@@ -15,9 +15,9 @@ test('crosshair shows account change independently of the hold comparison', t =>
     if (!elements.has(id)) elements.set(id, element());
     return elements.get(id);
   }
-  let move, curve, markers, rows;
+  let move, curve, markers;
   global.document = {getElementById: by, createElement: element, addEventListener: noop};
-  global.dualChartTheme = {palette: () => ({}), watch: noop};
+  global.dualChartTheme = {palette: () => ({buyA: 'olive', buyB: 'pink'}), watch: noop};
   global.LightweightCharts = {
     ColorType: {}, LineStyle: {}, CrosshairMode: {},
     createSeriesMarkers: series => {
@@ -41,15 +41,17 @@ test('crosshair shows account change independently of the hold comparison', t =>
     delete global.LightweightCharts;
   });
 
-  by('live-chart-trades').replaceChildren = (...items) => { rows = items.map(e => e.textContent); };
+  let labelText;
+  by('live-chart-trades').replaceChildren = row => { labelText = row?.textContent || ''; };
   const zero = {...data.snapshot, date: '2026-11-26', dayPnl: 0, dayReturnPct: 0};
   render({...data, dailySnapshots: [zero, ...data.dailySnapshots]});
-  assert.deepEqual(markers.map(m => [m.time, m.shape]).sort(),
-    ['2026-11-27', '2026-11-30'].flatMap(date => [[date, 'arrowDown'], [date, 'arrowUp']]));
+  assert.deepEqual(markers, ['2026-11-27', '2026-11-30'].map(time => ({
+    time, position: 'aboveBar', shape: 'arrowDown', color: 'pink', size: 1
+  })));
   move({time: '2026-11-30'});
-  assert.deepEqual(rows, ['买入 长江电力 100 股 × ¥30.96', '卖出 科创半导体ETF华夏 3,900 份 × ¥0.810']);
+  assert.equal(labelText, '换仓 A → B');
   move({time: '2026-12-01'});
-  assert.deepEqual(rows, []);
+  assert.equal(labelText, '');
   function check(time, change, dailyRate, color, rate, rateColor) {
     move({time});
     assert.ok(by('live-chart-date').textContent.startsWith(time));
@@ -104,7 +106,27 @@ test('crosshair shows account change independently of the hold comparison', t =>
   move({time: '2026-11-30'});
   render({...history, trades: []}, [['2026-12-21', 0, .73], throughSelection(etf).at(-1)], throughSelection(stock).slice(-2));
   assert.deepEqual(markers, []);
-  assert.deepEqual(rows, []);
+  assert.equal(labelText, '');
+
+  const [buyB, sellA] = data.trades;
+  const buyA = {...sellA, side: '买入', date: '2026-11-30 14:53:00'};
+  const sellB = {...buyB, side: '卖出'};
+  for (const [trades, label] of [
+    [[buyA], '买入 A'], [[sellB], '卖出 B'], [[sellB, buyA], '换仓 B → A'],
+    [[buyB, sellA, buyA], '有成交'], [[buyA, buyB, sellA], '有成交']
+  ]) {
+    render({...history, trades}, etf, stock);
+    assert.deepEqual(markers, [{
+      time: '2026-11-30', position: 'belowBar', shape: 'arrowUp', color: 'olive', size: 1
+    }]);
+    assert.equal(labelText, label);
+  }
+  render({...history, trades: [sellA]}, etf, stock);
+  assert.deepEqual(markers.map(m => m.shape), ['arrowDown']);
+  assert.equal(labelText, '卖出 A');
+  render({...history, trades: [{...buyB, code: 'unknown'}]}, etf, stock);
+  assert.deepEqual(markers, []);
+  assert.equal(labelText, '有成交');
 });
 
 test('raw daily moves skip invalid prior closes and known corporate actions', () => {

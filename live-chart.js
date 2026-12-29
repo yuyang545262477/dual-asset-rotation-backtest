@@ -83,6 +83,19 @@ function dailyChanges(code,rows){
  }
  return changes;
 }
+function tradeSummary(trades){
+ if(!trades.length)return null;
+ const known=trades.filter(t=>t.code==="588170"||t.code==="600900").sort((a,b)=>b.date.localeCompare(a.date));
+ // 优先最近的买入，只有卖出时用卖出的标的判断箭头方向。
+ const trade=known.find(t=>t.side==="买入")||known[0];
+ if(!trade)return {label:"有成交"};
+ const target=t=>t.side==="买入"?t.code==="600900":t.code==="588170";
+ const toB=target(trade);
+ if(known.length!==trades.length||known.some(t=>target(t)!==toB))return {toB,label:"有成交"};
+ const swap=known.some(t=>t.side!==trade.side);
+ const label=swap?(toB?"换仓 A → B":"换仓 B → A"):trade.side+(trade.code==="600900"?" B":" A");
+ return {toB,label,css:trade.side==="买入"?"live-up":"live-down"};
+}
 function renderChart(days,held){
  const TV=globalThis.LightweightCharts, theme=globalThis.dualChartTheme;
  if(!TV||!theme||!days.length)return;
@@ -102,12 +115,12 @@ function renderChart(days,held){
  const curve=chart.addSeries(TV.LineSeries,{color:palette.net,lineWidth:2,priceFormat:{type:"custom",minMove:.01,formatter:money},priceLineVisible:false,pointMarkersVisible:days.length===1,pointMarkersRadius:5});
  const markers=TV.createSeriesMarkers(curve,[],{autoScale:false});
  function markTrades(p){
-  // 同日同方向共用箭头，浮层仍逐笔列出。
-  markers.setMarkers(days.flatMap(day=>[...new Set(day.trades.map(t=>t.side))].map(side=>
-   side==="买入"
-    ?{time:day.date,position:"belowBar",shape:"arrowUp",color:p.up,size:1}
-    :{time:day.date,position:"aboveBar",shape:"arrowDown",color:p.down,size:1}
-  )));
+  markers.setMarkers(days.flatMap(({date,trade})=>{
+   if(trade?.toB===undefined)return [];
+   return trade.toB
+    ?{time:date,position:"aboveBar",shape:"arrowDown",color:p.buyB,size:1}
+    :{time:date,position:"belowBar",shape:"arrowUp",color:p.buyA,size:1};
+  }));
  }
  const hold=chart.addSeries(TV.LineSeries,{color:palette.hold,lineStyle:TV.LineStyle.Dashed,lineWidth:2,priceFormat:{type:"custom",minMove:.01,formatter:money},priceLineVisible:false,lastValueVisible:false});
  const assetButton=by("live-assets-toggle"), gapButton=by("live-gap-toggle");
@@ -187,12 +200,13 @@ function renderChart(days,held){
   const priceLabel=computed?"收盘":"快照价";
   showPosition("live-chart-a",a,day.moveA,priceLabel);
   showPosition("live-chart-b",b,day.moveB,priceLabel);
-  by("live-chart-trades").replaceChildren(...day.trades.map(t=>{
-   const row=document.createElement("div"), stock=t.code==="600900";
-   row.className=t.side==="买入"?"live-up":"live-down";
-   row.textContent=t.side+" "+t.name+" "+decimal(t.quantity,0)+(stock?" 股":" 份")+" × ¥"+decimal(t.price,stock?2:3);
-   return row;
-  }));
+  const trades=by("live-chart-trades");
+  if(day.trade){
+   const row=document.createElement("span");
+   row.className=day.trade.css||"";
+   row.textContent=day.trade.label;
+   trades.replaceChildren(row);
+  }else trades.replaceChildren();
   by("live-chart-cash").textContent="现金 "+(hasNumber(day.totals[2])?money(day.totals[2]):"—");
  }
  const keyOf=t=>typeof t==="string"?t:t&&[t.year,String(t.month).padStart(2,"0"),String(t.day).padStart(2,"0")].join("-");
@@ -280,7 +294,7 @@ function render({snapshot,trades=[],dailySnapshots,closeValuations},etf,stock){
  const a=dailyChanges("588170",etf), b=dailyChanges("600900",stock);
  const fills=trades.filter(t=>t.side==="买入"||t.side==="卖出");
  const chartDays=days.map(day=>({...day,moveA:a.get(day.date),moveB:b.get(day.date),
-  trades:fills.filter(t=>t.date.slice(0,10)===day.date)
+  trade:tradeSummary(fills.filter(t=>t.date.slice(0,10)===day.date))
  }));
  const nextKey=JSON.stringify([chartDays,[...held]]);
  if(nextKey!==chartKey){
