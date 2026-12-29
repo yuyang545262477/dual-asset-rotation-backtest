@@ -15,14 +15,23 @@ test('crosshair shows account change independently of the hold comparison', t =>
     if (!elements.has(id)) elements.set(id, element());
     return elements.get(id);
   }
-  let move;
+  let move, curve, markers, rows;
   global.document = {getElementById: by, createElement: element, addEventListener: noop};
   global.dualChartTheme = {palette: () => ({}), watch: noop};
   global.LightweightCharts = {
     ColorType: {}, LineStyle: {}, CrosshairMode: {},
+    createSeriesMarkers: series => {
+      assert.equal(series, curve);
+      return {setMarkers: points => { markers = points; }};
+    },
     createChart: () => ({
-      addSeries: () => ({applyOptions: noop, setData: noop, createPriceLine: noop}),
+      addSeries: () => {
+        const series = {applyOptions: noop, setData: noop, createPriceLine: noop};
+        curve ??= series;
+        return series;
+      },
       applyOptions: noop, timeScale: () => ({fitContent: noop, getVisibleLogicalRange: noop}),
+      subscribeClick: noop,
       subscribeCrosshairMove: callback => { move = callback; }
     })
   };
@@ -32,8 +41,15 @@ test('crosshair shows account change independently of the hold comparison', t =>
     delete global.LightweightCharts;
   });
 
+  by('live-chart-trades').replaceChildren = (...items) => { rows = items.map(e => e.textContent); };
   const zero = {...data.snapshot, date: '2026-11-26', dayPnl: 0, dayReturnPct: 0};
   render({...data, dailySnapshots: [zero, ...data.dailySnapshots]});
+  assert.deepEqual(markers.map(m => [m.time, m.shape]).sort(),
+    ['2026-11-27', '2026-11-30'].flatMap(date => [[date, 'arrowDown'], [date, 'arrowUp']]));
+  move({time: '2026-11-30'});
+  assert.deepEqual(rows, ['买入 长江电力 100 股 × ¥30.96', '卖出 科创半导体ETF华夏 3,900 份 × ¥0.810']);
+  move({time: '2026-12-01'});
+  assert.deepEqual(rows, []);
   function check(time, change, dailyRate, color, rate, rateColor) {
     move({time});
     assert.ok(by('live-chart-date').textContent.startsWith(time));
@@ -80,10 +96,15 @@ test('crosshair shows account change independently of the hold comparison', t =>
   assert.equal(by('live-chart-cash').textContent, '现金 ¥641.60');
   assert.ok(!elements.has('live-chart-source'));
   // Only the raw inputs change. Refresh must also clear stale colors.
-  render(history, etf.slice(-1), stock.slice(0, -1));
+  const throughSelection = rows => rows.filter(([date]) => date <= '2026-12-23');
+  render(history, throughSelection(etf).slice(-1), throughSelection(stock).slice(0, -1));
   moves(missing, missing);
-  render(history, [['2026-12-21', 0, .73], etf.at(-1)], stock.slice(-2));
+  render(history, [['2026-12-21', 0, .73], throughSelection(etf).at(-1)], throughSelection(stock).slice(-2));
   moves(['0.00%', ''], ['+0.59%', 'live-up']);
+  move({time: '2026-11-30'});
+  render({...history, trades: []}, [['2026-12-21', 0, .73], throughSelection(etf).at(-1)], throughSelection(stock).slice(-2));
+  assert.deepEqual(markers, []);
+  assert.deepEqual(rows, []);
 });
 
 test('raw daily moves skip invalid prior closes and known corporate actions', () => {

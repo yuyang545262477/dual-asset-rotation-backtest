@@ -23,9 +23,10 @@
 .live-readout-positions>span+span::before{content:"·";position:absolute;right:100%;width:1.5em;text-align:center;color:var(--muted)}
 .live-readout-positions>div span{margin-left:4px;white-space:nowrap}
 #live-chart-b{margin-top:4px}
+.live-readout-meta:empty{display:none}
 .live-readout-meta{margin-top:3px}
 @media(max-width:680px){
- .live-readout{top:5px;right:5px;width:29rem;max-width:calc(100% - 10px);padding:5px 6px;line-height:1.25}
+ .live-readout{top:5px;right:5px;width:29rem;max-width:90%;padding:5px 6px;line-height:1.25}
  .live-readout-metrics{gap:3px 6px}
  .live-readout-metrics dd,.live-readout-balance{column-gap:4px}
  .live-readout-metrics dd{font-size:.875rem}

@@ -96,10 +96,19 @@ function renderChart(days,held){
   crosshair:{mode:TV.CrosshairMode.Normal},
   rightPriceScale:{borderColor:palette.border,scaleMargins:{top:.12,bottom:.12}},
   leftPriceScale:{visible:false,borderColor:palette.border,scaleMargins:{top:.1,bottom:.11}},
-  timeScale:{borderColor:palette.border,timeVisible:false,rightOffset:3,fixLeftEdge:true},
+  timeScale:{borderColor:palette.border,timeVisible:false,fixLeftEdge:true},
   localization:{locale:"zh-CN",dateFormat:"yyyy-MM-dd"}
  });
  const curve=chart.addSeries(TV.LineSeries,{color:palette.net,lineWidth:2,priceFormat:{type:"custom",minMove:.01,formatter:money},priceLineVisible:false,pointMarkersVisible:days.length===1,pointMarkersRadius:5});
+ const markers=TV.createSeriesMarkers(curve,[],{autoScale:false});
+ function markTrades(p){
+  // 同日同方向共用箭头，浮层仍逐笔列出。
+  markers.setMarkers(days.flatMap(day=>[...new Set(day.trades.map(t=>t.side))].map(side=>
+   side==="买入"
+    ?{time:day.date,position:"belowBar",shape:"arrowUp",color:p.up,size:1}
+    :{time:day.date,position:"aboveBar",shape:"arrowDown",color:p.down,size:1}
+  )));
+ }
  const hold=chart.addSeries(TV.LineSeries,{color:palette.hold,lineStyle:TV.LineStyle.Dashed,lineWidth:2,priceFormat:{type:"custom",minMove:.01,formatter:money},priceLineVisible:false,lastValueVisible:false});
  const assetButton=by("live-assets-toggle"), gapButton=by("live-gap-toggle");
  const gap=chart.addSeries(TV.LineSeries,{
@@ -129,6 +138,7 @@ function renderChart(days,held){
  gapButton.addEventListener("click",()=>showComparison(true));
  function plot(){
   curve.setData(days.map(d=>({time:d.date,value:d.totals[0]})));
+  markTrades(theme.palette());
   hold.setData(days.map(d=>held.has(d.date)?{time:d.date,value:held.get(d.date)}:{time:d.date}));
   gap.setData(days.map(d=>{
    const value=gapAt(d);
@@ -138,7 +148,7 @@ function renderChart(days,held){
   showComparison(comparing);
  }
  plot();
- theme.watch(p=>{theme.apply(chart,TV,p);curve.applyOptions({color:p.net});hold.applyOptions({color:p.hold});gap.applyOptions({color:p.gap});zeroLine.applyOptions({color:p.zero});});
+ theme.watch(p=>{theme.apply(chart,TV,p);markTrades(p);curve.applyOptions({color:p.net});hold.applyOptions({color:p.hold});gap.applyOptions({color:p.gap});zeroLine.applyOptions({color:p.zero});});
  if(days.length===1)chart.timeScale().setVisibleLogicalRange({from:-5,to:5});
  else chart.timeScale().fitContent();
  function showPosition(id,p,move,priceLabel){
@@ -177,13 +187,21 @@ function renderChart(days,held){
   const priceLabel=computed?"收盘":"快照价";
   showPosition("live-chart-a",a,day.moveA,priceLabel);
   showPosition("live-chart-b",b,day.moveB,priceLabel);
+  by("live-chart-trades").replaceChildren(...day.trades.map(t=>{
+   const row=document.createElement("div"), stock=t.code==="600900";
+   row.className=t.side==="买入"?"live-up":"live-down";
+   row.textContent=t.side+" "+t.name+" "+decimal(t.quantity,0)+(stock?" 股":" 份")+" × ¥"+decimal(t.price,stock?2:3);
+   return row;
+  }));
   by("live-chart-cash").textContent="现金 "+(hasNumber(day.totals[2])?money(day.totals[2]):"—");
  }
  const keyOf=t=>typeof t==="string"?t:t&&[t.year,String(t.month).padStart(2,"0"),String(t.day).padStart(2,"0")].join("-");
- chart.subscribeCrosshairMove(({time})=>{
+ function selectDay({time}){
   const i=byDate.get(keyOf(time));
   if(i!==undefined)show(i);
- });
+ }
+ chart.subscribeCrosshairMove(selectDay);
+ chart.subscribeClick(selectDay);
  show(selected);
  host.addEventListener("keydown",e=>{
   const target={ArrowLeft:selected-1,ArrowRight:selected+1,Home:0,End:days.length-1}[e.key];
@@ -260,7 +278,10 @@ function render({snapshot,trades=[],dailySnapshots,closeValuations},etf,stock){
  }
  const held=holdValues(days,etf,stock);
  const a=dailyChanges("588170",etf), b=dailyChanges("600900",stock);
- const chartDays=days.map(day=>({...day,moveA:a.get(day.date),moveB:b.get(day.date)}));
+ const fills=trades.filter(t=>t.side==="买入"||t.side==="卖出");
+ const chartDays=days.map(day=>({...day,moveA:a.get(day.date),moveB:b.get(day.date),
+  trades:fills.filter(t=>t.date.slice(0,10)===day.date)
+ }));
  const nextKey=JSON.stringify([chartDays,[...held]]);
  if(nextKey!==chartKey){
   if(refreshChart)refreshChart(chartDays,held);
